@@ -39,7 +39,6 @@ logger = get_logger(__name__)
 CONNECT_TIMEOUT_SECONDS: Final = 30.0
 WRITE_TIMEOUT_SECONDS: Final = 300.0
 POOL_TIMEOUT_SECONDS: Final = 30.0
-_LOGGED_DETAIL_CHARS: Final = 1000
 _VENDOR_CODE_CHARS: Final = 60
 
 _CONTENT_TYPES: Final[dict[str, str]] = {
@@ -405,14 +404,15 @@ def _status_failure(
         _Failure: Names the status and the vendor's short code.
     """
     status = response.status_code
-    code, detail = _describe_error_body(response.content)
-    code = redact(code, api_key)
+    # #CRITICAL: security: an error body can quote what was sent, such as names
+    # given as key terms, so only the vendor's short code is logged.
+    # #VERIFY: tests/unit/test_asr_http.py searches the log for body text.
+    code = redact(_vendor_code(response.content), api_key)
     logger.warning(
         "asr_request_rejected",
         provider=vendor,
         status_code=status,
         vendor_code=code,
-        detail=redact(detail, api_key, limit=_LOGGED_DETAIL_CHARS),
     )
     if status in {401, 403}:
         error_code = ErrorCode.ASR_AUTH_ERROR
@@ -435,7 +435,7 @@ def _status_failure(
     )
 
 
-def _describe_error_body(body: bytes) -> tuple[str, str]:
+def _vendor_code(body: bytes) -> str:
     """Pull the vendor's short error code out of an error response.
 
     Deepgram sends ``{"err_code": ..., "err_msg": ...}``. ElevenLabs sends
@@ -445,15 +445,14 @@ def _describe_error_body(body: bytes) -> tuple[str, str]:
         body (bytes): Error response body.
 
     Returns:
-        tuple[str, str]: Short code (possibly empty) and text for the log.
+        str: The code, or empty if the body names none.
     """
-    text = body[: _LOGGED_DETAIL_CHARS * 4].decode("utf-8", errors="replace")
     try:
         payload = cast("object", json.loads(body))
     except (ValueError, RecursionError):
-        return "", text
+        return ""
     if not isinstance(payload, dict):
-        return "", text
+        return ""
     fields = cast("dict[str, object]", payload)
     nested = fields.get("detail")
     if isinstance(nested, dict):
@@ -462,5 +461,5 @@ def _describe_error_body(body: bytes) -> tuple[str, str]:
         value = fields.get(name)
         if isinstance(value, str) and value:
             safe = re.sub(r"[^A-Za-z0-9 _.-]", "", value)
-            return safe[:_VENDOR_CODE_CHARS], text
-    return "", text
+            return safe[:_VENDOR_CODE_CHARS]
+    return ""

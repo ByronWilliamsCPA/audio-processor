@@ -138,6 +138,27 @@ def test_status_failure(vendor, status, audio, caplog):
     assert_holds_no_key(error, caplog.text)
 
 
+@pytest.mark.parametrize("vendor", support.VENDORS)
+@pytest.mark.parametrize(
+    "content",
+    [
+        b'{"err_code": "Bad Request", "err_msg": "Unknown term: Hortense Oakhurst"}',
+        b"<html>Bad Request. Unknown term: Hortense Oakhurst</html>",
+    ],
+    ids=["json", "page"],
+)
+def test_the_error_body_stays_out_of_the_logs(vendor, content, audio, caplog):
+    """A vendor's message can quote what was sent, such as names in key terms."""
+    caplog.set_level(logging.DEBUG)
+    fake = support.Vendor(httpx.Response(400, content=content))
+
+    failure_of(vendor, audio, fake)
+
+    assert "asr_request_rejected" in caplog.text
+    assert "Hortense" not in caplog.text
+    assert "Unknown term" not in caplog.text
+
+
 @pytest.mark.parametrize(
     ("content", "code"),
     [
