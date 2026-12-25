@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from pydantic import ValidationError as PydanticValidationError
 
 from audio_processor.asr.base import LANGUAGE_PATTERN, ASRRequest
@@ -50,6 +50,8 @@ if TYPE_CHECKING:
     from audio_processor.core.models import JobResult
 
 _RUN_FILE: Final = "run.json"
+# The form str(uuid.uuid4()) gives, which is what a run records.
+_JOB_ID_FORM: Final = r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
 # Files in raw/ that mean a vendor was, or may have been, paid.
 _PAID_FILES: Final = ("*.response.json", "*.meta.json", "*.call-started.json")
 _DIFFERENCES: Final = (
@@ -86,7 +88,10 @@ class _Run(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     version: Literal[1] = 1
-    job_id: str
+    # #CRITICAL: security: the identifier names temporary files, and the folder
+    # may come from someone else, so a path in it must not be accepted.
+    # #VERIFY: tests/integration/test_cli_process.py edits the record.
+    job_id: str = Field(pattern=_JOB_ID_FORM)
     source_sha256: str
     provider: str
     language: str

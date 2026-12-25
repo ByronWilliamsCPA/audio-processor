@@ -13,6 +13,7 @@ import socket
 import stat
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -212,6 +213,28 @@ def test_time_running_out_after_the_first_vendor_costs_only_the_cross_check(
     assert _vendors(vendor) == ["deepgram"]
 
 
+@pytest.mark.parametrize("planted", ["absolute", "../../planted"])
+def test_an_edited_run_record_cannot_steer_where_files_go(
+    speech: Path, out: Path, tmp_path: Path, vendor: FakeVendor, planted: str
+) -> None:
+    # A folder may come from someone else; its job_id names the temporary files.
+    assert _process(speech, out).exit_code == 0
+    record = out / "raw" / "run.json"
+    run = json.loads(record.read_text())
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    run["job_id"] = str(elsewhere / "planted") if planted == "absolute" else planted
+    record.write_text(json.dumps(run))
+    before = sorted(tmp_path.rglob("*"))
+
+    result = _process(speech, out)
+
+    assert result.exit_code == 1, result.output
+    assert "raw/run.json in the output directory cannot be read" in result.stderr
+    assert sorted(tmp_path.rglob("*")) == before
+    assert _vendors(vendor) == ["deepgram"]
+
+
 @pytest.mark.parametrize(
     ("options", "differs"),
     [
@@ -392,14 +415,14 @@ def test_an_output_directory_that_cannot_be_made_is_reported_without_paths(
 
 def test_two_runs_started_together_cannot_both_take_a_folder(tmp_path: Path) -> None:
     mine = local._Run(
-        job_id="first",
+        job_id=str(uuid.uuid4()),
         source_sha256="a" * 64,
         provider="deepgram",
         language="en",
         keyterms=(),
         summarize=False,
     )
-    same = mine.model_copy(update={"job_id": "second"})
+    same = mine.model_copy(update={"job_id": str(uuid.uuid4())})
     other = mine.model_copy(update={"source_sha256": "b" * 64})
 
     assert local._record_run(tmp_path, mine) == mine
