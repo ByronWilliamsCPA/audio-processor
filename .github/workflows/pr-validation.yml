@@ -130,6 +130,7 @@ jobs:
   # ==========================================================================
   validation-summary:
     name: Dependency & Standards Validation
+    permissions: {}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     needs: [dead-code, link-check]
@@ -138,10 +139,15 @@ jobs:
       - name: Harden runner
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25  # v2.22.1
         with:
-          egress-policy: block
-          allowed-endpoints: >
-            api.github.com:443
-            github.com:443
+          # Audit, not block. This job only reads the results of other jobs, so a
+          # block protects nothing, and it can cut the runner off from GitHub:
+          # the results service answers on several addresses, and a connection
+          # to one the firewall did not resolve is dropped. The job then passes
+          # every step and is cancelled without reporting.
+          # #ASSUME: security: the job runs no code from the repository and its
+          # token has no permissions.
+          # #VERIFY: tests/unit/test_ci_gates.py keeps it that way.
+          egress-policy: audit
       # #CRITICAL: security: "Dependency & Standards Validation" is a required
       # check. It must fail whenever a job it summarizes did not succeed,
       # including one that was cancelled or skipped.

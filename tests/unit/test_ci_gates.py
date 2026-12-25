@@ -197,16 +197,30 @@ def test_no_job_blocks_the_network_without_an_allow_list() -> None:
     assert empty == []
 
 
-@pytest.mark.parametrize("workflow", ["ci.yml", "reuse.yml"])
-def test_a_blocked_gate_can_report_its_result(workflow: str) -> None:
-    allowed = next(
-        allowed
-        for path, job, allowed in _blocked_runners()
-        if (path, job) == (workflow, "gate")
-    )
+@pytest.mark.parametrize(("workflow", "job_id", "name", "step"), _GATES, ids=_GATE_IDS)
+def test_a_required_gate_can_always_report(
+    workflow: str, job_id: str, name: str, step: str
+) -> None:
+    # A gate that blocked the network passed every step and was cancelled: the
+    # runner's connection to GitHub's results service was among those dropped.
+    policies = [
+        entry.get("with", {}).get("egress-policy")
+        for entry in _job(workflow, job_id)["steps"]
+    ]
 
-    assert "*.actions.githubusercontent.com:443" in allowed
-    assert "results-receiver.actions.githubusercontent.com:443" in allowed
+    assert "block" not in policies, name
+
+
+@pytest.mark.parametrize(("workflow", "job_id", "name", "step"), _GATES, ids=_GATE_IDS)
+def test_a_required_gate_holds_nothing_worth_sending_out(
+    workflow: str, job_id: str, name: str, step: str
+) -> None:
+    # What makes an open network acceptable for these jobs.
+    job = _job(workflow, job_id)
+    actions = [entry["uses"].split("@")[0] for entry in job["steps"] if "uses" in entry]
+
+    assert job["permissions"] == {}, name
+    assert actions == ["step-security/harden-runner"], name
 
 
 @pytest.mark.skipif(shutil.which("jq") is None, reason="jq is on GitHub runners")

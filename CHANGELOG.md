@@ -38,7 +38,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Audio is prepared as 16 kHz mono FLAC that keeps the source timeline
-- ci: the `Check REUSE Compliance` gate job allows the runner's own domain, after it stopped reporting results
+- ci: the four required gate jobs hold no token permissions, and none blocks network access any more. In block mode
+  a gate job could drop the runner's own connection to GitHub, pass every step and never report. An earlier change
+  to the `Check REUSE Compliance` allow list did not cure this
 - Only AAC, ASF/WMA, AVI, FLAC, Matroska/WebM, MOV/MP4/M4A, MP3, Ogg/Opus and WAV input is accepted
 - Silent recordings fail the job and are never sent to the transcription vendor
 - Silence and clipping are measured differently: silence is judged against typical loud frames rather than the single

@@ -721,29 +721,29 @@ Coverage goes up, and the code does not work.
 
 ---
 
-### Gate jobs block egress with an empty allow list, and can finish without reporting
+### Gate jobs that block egress can finish without reporting
 
 - **Priority**: High
 - **Category**: CI/CD
 - **Discovered**: 2026-12-25
 
-**Issue**: The `gate` jobs in `reuse.yml` and `ci.yml` run harden-runner with `egress-policy: block` and
-`allowed-endpoints: ''`. harden-runner warns that no outbound rules will be configured, so the job is not
-blocking anything, while its DNS proxy does not know `*.actions.githubusercontent.com`, where the runner
-reports its result.
+**Issue**: The `gate` jobs run harden-runner with `egress-policy: block`. GitHub's results service answers on several
+addresses. harden-runner allows the address its own DNS proxy resolved, so a connection the runner opens to another one
+is dropped. The job passes every step, GitHub never hears the result, and the job is cancelled at its time limit.
 
-**Context**: On 2026-12-25 the required check `Check REUSE Compliance` completed every step and was then
-cancelled at its 5 minute limit, three times in a row. It blocked the merge queue. Adding the runner's
-domain to the allow list let it report. The cause is likely but not proven: some runs with the empty list
-had passed.
+**Context**: The required check `Check REUSE Compliance` did this repeatedly and held up the merge queue, first with
+`allowed-endpoints: ''` and again with an allow list that named `*.actions.githubusercontent.com`. The log of the second
+case shows the step passing and `ip address dropped: 140.82.114.21`, while `results-receiver` had resolved to
+`140.82.113.21`. That the dropped address is the results service is inferred from the range, not proven.
 
-**Suggested Fix**: Give every blocking job an explicit allow list that includes
-`*.actions.githubusercontent.com:443`, as a gate job has no other network need.
+**Suggested Fix**: Use `egress-policy: audit` in gate jobs, which run no repository code, and give them
+`permissions: {}`. An allow list by domain name cannot make `block` reliable here.
 
 **Affected Files**:
 
 - `{{cookiecutter.project_slug}}/.github/workflows/reuse.yml`
 - `{{cookiecutter.project_slug}}/.github/workflows/ci.yml`
+- `{{cookiecutter.project_slug}}/.github/workflows/pr-validation.yml`
 
 ---
 
@@ -842,27 +842,6 @@ when no mutant was tested. In the template, write `source_paths` and `pytest_add
 - `{{cookiecutter.project_slug}}/pyproject.toml`
 - `{{cookiecutter.project_slug}}/noxfile.py`
 - `{{cookiecutter.project_slug}}/.mutmut_config`
-
----
-
-### A blocking gate job with an empty allow list never reports
-
-- **Priority**: High
-- **Category**: CI/CD
-- **Discovered**: 2026-12-25
-
-**Issue**: The inline gate jobs use harden-runner with `egress-policy: block` and `allowed-endpoints: ''`. The REUSE
-gate ran every step and never reported its required check.
-
-**Context**: A pull request stayed pending. That the empty list is the cause is inferred, not proven.
-
-**Suggested Fix**: Allow the runner's endpoints (`api.github.com`, `github.com` and `*.actions.githubusercontent.com`,
-all on port 443) in every gate job.
-
-**Affected Files**:
-
-- `{{cookiecutter.project_slug}}/.github/workflows/ci.yml`
-- `{{cookiecutter.project_slug}}/.github/workflows/reuse.yml`
 
 ---
 
