@@ -124,6 +124,49 @@ class TestSilence:
 
         assert metrics.silence_ratio == pytest.approx(0.4, abs=0.05)
 
+    def test_one_short_loud_thump_does_not_turn_quiet_speech_into_silence(
+        self, tmp_path: Path
+    ) -> None:
+        signal = _speech_like(60, amplitude=0.008, noise=0.00002)
+        signal[100_000 : 100_000 + RATE // 5] = 0.9  # A 200 ms door slam.
+
+        metrics = QualityAssessor().assess(_write(tmp_path / "thump.wav", signal))
+
+        assert metrics.silence_ratio == pytest.approx(0.4, abs=0.05)
+
+    def test_a_thump_over_noisy_quiet_speech_silences_nothing(
+        self, tmp_path: Path
+    ) -> None:
+        # The pauses are only 10 dB below the speech.
+        signal = _speech_like(60, amplitude=0.008, noise=0.002)
+        signal[100_000 : 100_000 + RATE // 5] = 0.9
+
+        metrics = QualityAssessor().assess(_write(tmp_path / "noisy.wav", signal))
+
+        assert metrics.silence_ratio < 0.02
+
+    @pytest.mark.parametrize("background", ["digital_silence", "noise", "hum"])
+    @pytest.mark.parametrize("seconds", [0.1, 0.15, 0.2])
+    def test_a_very_short_sound_leaves_the_rest_silent(
+        self, tmp_path: Path, background: str, seconds: float
+    ) -> None:
+        length = 20 * RATE
+        if background == "noise":
+            signal = np.random.default_rng(3).normal(0.0, 0.00035, length)
+        elif background == "hum":
+            signal = _tone(20, 0.0005, hertz=440.0)
+        else:
+            signal = np.zeros(length)
+        burst = _tone(seconds, 0.3)
+        signal[5 * RATE : 5 * RATE + burst.size] = burst
+
+        metrics = QualityAssessor().assess(_write(tmp_path / "blip.wav", signal))
+
+        assert metrics.silence_ratio == pytest.approx(1 - seconds / 20, abs=0.005)
+        assert any("silence" in warning for warning in metrics.warnings)
+        assert metrics.quality_level != QualityLevel.EXCELLENT
+        assert not is_silent(metrics)
+
     def test_sparse_speech_is_mostly_silent(self, tmp_path: Path) -> None:
         signal = _speech_like(20, amplitude=0.3, speaking_share=0.05)
 
