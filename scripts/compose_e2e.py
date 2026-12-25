@@ -11,7 +11,7 @@ For each stack it builds the image, starts the stack with the fake vendor of
 ``tests/e2e/compose.fake-vendor.yml``, uploads one recording of every accepted
 file type, checks the results and output files, and checks what the stack
 exposes. Nothing contacts a real vendor, and the keys and passwords are made up
-for the run. It needs Docker with Compose 2.24 or later, and Python 3.12.
+for the run. It needs Docker with Compose 2.24.4 or later, and Python 3.12.
 
 It only ever removes the compose project it started (``--project`` plus the
 stack name), including that project's volumes, and refuses to start if that

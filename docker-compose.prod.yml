@@ -11,6 +11,7 @@
 # published Redis port come with it.
 #
 # The API is served as plain HTTP. Put a TLS-terminating proxy in front of it.
+# Needs Docker Compose 2.24.4 or later (for !override).
 
 name: audio-processor-prod
 
