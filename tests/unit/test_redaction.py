@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 from pydantic import SecretStr
 
@@ -41,3 +43,18 @@ def test_missing_secrets_are_ignored() -> None:
 def test_long_text_is_truncated() -> None:
     """A vendor error body cannot fill a job record."""
     assert len(redact("x" * 5000, limit=100)) == 100
+
+
+@pytest.mark.parametrize("unit", ["a.", "a+", "a://", "://a:", "token ", "password "])
+def test_long_text_is_redacted_in_linear_time(unit: str) -> None:
+    """Every log line is redacted on the event loop, request paths included.
+
+    A pattern that rescans the rest of the text from each word boundary takes
+    half a minute for 100 kB, during which no request is answered.
+    """
+    text = unit * (100_000 // len(unit))
+
+    started = time.perf_counter()
+    _ = redact(text, limit=None)
+
+    assert time.perf_counter() - started < 2

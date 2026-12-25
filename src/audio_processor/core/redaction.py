@@ -25,7 +25,12 @@ _PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
         r"([\"']?\s*[:=]\s*[\"']?)[^\s\"',;&}]+"
     ),
     # Credentials inside a URL: "redis://user:password@host"  # pragma: allowlist secret
-    re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)()[^/\s:@]*:[^/\s@]+(?=@)"),
+    # #CRITICAL: timing: every log line is redacted on the event loop, and some
+    # hold text a caller chose, such as the request path. The pattern starts at
+    # "://", not at the scheme: searching for a scheme first rescans the rest of
+    # the text from every word, which takes seconds for one long URL.
+    # #VERIFY: tests/unit/test_redaction.py times long inputs.
+    re.compile(r"(://)()[^/\s:@]*:[^/\s@]+(?=@)"),
 )
 
 
