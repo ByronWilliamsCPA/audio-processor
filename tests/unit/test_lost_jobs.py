@@ -108,3 +108,19 @@ async def test_a_job_finished_between_read_and_write_is_kept(
 
     assert record["status"] == "completed"
     assert "error" not in record
+
+
+async def test_a_lost_job_leaves_no_half_written_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    artifacts = tmp_path / "artifacts"
+    monkeypatch.setattr(settings, "artifact_dir", str(artifacts))
+    store = InMemoryJobStore()
+    job_id = await _job(store, tmp_path, "postprocessing", _WINDOW + 5)
+    (artifacts / job_id).mkdir(parents=True)
+    half_written = artifacts / job_id / ".tmp-k1ll3d.part"
+    half_written.write_text("Speaker 1: half a sen")
+
+    _ = await fail_if_lost(job_id, store[job_id], store, None)
+
+    assert not half_written.exists()

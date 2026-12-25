@@ -10,10 +10,11 @@ The folders hold the full transcript, so they are readable by their owner only.
 from __future__ import annotations
 
 import re
+from contextlib import suppress
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
 
-from audio_processor.core.files import write_atomic
+from audio_processor.core.files import PARTIAL_FILES, write_atomic
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -123,6 +124,19 @@ class ArtifactStore:
         for name, content in artifacts.items():
             write_atomic(directory / name, content.encode("utf-8"))
         return tuple(artifacts)
+
+    def remove_partial_files(self, job_id: str) -> None:
+        """Delete the output files of a job that a kill left half written.
+
+        Only the job's own folder is cleared. A half written vendor response in
+        ``raw/`` may be the one copy of work that was paid for, so it stays.
+
+        Args:
+            job_id (str): Job identifier.
+        """
+        for path in self.job_dir(job_id).glob(PARTIAL_FILES):
+            with suppress(OSError):
+                path.unlink()
 
     def path(self, job_id: str, name: str) -> Path | None:
         """Find one output file of a job.

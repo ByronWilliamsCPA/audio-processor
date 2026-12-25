@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Final, cast
 
 import anyio.to_thread
 
+from audio_processor.core.artifact_store import ArtifactStore
 from audio_processor.core.config import settings
 from audio_processor.core.exceptions import ErrorCode
 from audio_processor.core.job_files import remove_job_files
@@ -130,4 +131,6 @@ async def fail_if_lost(
             job_id,
             upload if isinstance(upload, str) else None,
         )
+        artifacts = ArtifactStore(Path(settings.artifact_dir))
+        await anyio.to_thread.run_sync(artifacts.remove_partial_files, job_id)
     return await store.get(job_id) or record

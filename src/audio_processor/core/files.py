@@ -6,6 +6,12 @@ import os
 import tempfile
 from contextlib import suppress
 from pathlib import Path
+from typing import Final
+
+_PARTIAL_PREFIX: Final = ".tmp-"
+_PARTIAL_SUFFIX: Final = ".part"
+# What a write cut off by a kill leaves behind.
+PARTIAL_FILES: Final = f"{_PARTIAL_PREFIX}*{_PARTIAL_SUFFIX}"
 
 
 def write_atomic(path: Path, data: bytes) -> None:
@@ -20,7 +26,7 @@ def write_atomic(path: Path, data: bytes) -> None:
         data (bytes): Content.
     """
     descriptor, temporary_name = tempfile.mkstemp(
-        dir=path.parent, prefix=".tmp-", suffix=".part"
+        dir=path.parent, prefix=_PARTIAL_PREFIX, suffix=_PARTIAL_SUFFIX
     )
     temporary = Path(temporary_name)
     try:

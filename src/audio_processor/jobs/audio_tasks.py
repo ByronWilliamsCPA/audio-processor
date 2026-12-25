@@ -372,6 +372,7 @@ class _Attempt:
         status = "missing" if record is None else str(record.get("status"))
         if record is None or status in TERMINAL_STATUSES:
             remove_job_files(self.temp_dir, self.job_id, upload=self.upload)
+            ArtifactStore(Path(settings.artifact_dir)).remove_partial_files(self.job_id)
         return status
 
     async def run(self) -> str:

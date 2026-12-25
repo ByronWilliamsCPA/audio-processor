@@ -503,6 +503,26 @@ async def test_a_job_run_again_uses_the_saved_response(
     assert job.left_over() == []
 
 
+async def test_half_written_outputs_of_a_killed_worker_are_removed(
+    job: Job, converter: Converter
+) -> None:
+    await job.submit()
+    raw = job.artifacts() / "raw"
+    raw.mkdir(parents=True)
+    # What a kill between a write and its rename leaves behind.
+    half_written = job.artifacts() / ".tmp-k1ll3d.part"
+    half_written.write_text("Speaker 1: half a sen")
+    # This one may be the only copy of a paid response, so it stays.
+    paid = raw / ".tmp-pa1d.part"
+    paid.write_text("{")
+
+    await job.run(attempt=2)
+
+    assert (await job.record())["status"] == "completed"
+    assert not half_written.exists()
+    assert paid.exists()
+
+
 @pytest.mark.parametrize("change", ["model", "privacy setting", "FFmpeg build"])
 async def test_a_job_run_again_after_a_change_does_not_pay_again(
     job: Job,
