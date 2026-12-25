@@ -766,6 +766,47 @@ async def test_a_retry_is_called_back_as_queued_and_then_starts_again(
     ]
 
 
+class _UnreadableOnce(InMemoryJobStore):
+    """A store whose next read fails, as Redis does when it drops away."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.failures = 0
+
+    async def get(self, job_id: str) -> dict[str, object] | None:
+        if self.failures:
+            self.failures -= 1
+            msg = "connection lost"
+            raise ConnectionError(msg)
+        return await super().get(job_id)
+
+
+async def test_a_job_that_fails_before_reading_its_record_still_calls_back(
+    directories: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    receiver = CallbackReceiver()
+    for name, value in {
+        "callback_allowed_hosts": receiver.host,
+        "callback_secret": SecretStr(SECRET),
+        "callback_allow_http": True,
+    }.items():
+        monkeypatch.setattr(settings, name, value)
+    store = _UnreadableOnce()
+    job = Job(store, directories)
+    callbacks = CallbackSender()
+    try:
+        await job.submit(callback_url=f"{receiver.url}/status")
+        store.failures = 1
+
+        await job.run(callbacks=callbacks)
+        await callbacks.drain()
+    finally:
+        receiver.close()
+
+    assert (await job.record())["status"] == "failed"
+    assert receiver.states() == ["failed"]
+
+
 def _asked(vendor: FakeVendor) -> list[str]:
     return [request.vendor for request in vendor.requests]
 

@@ -411,6 +411,13 @@ class _Attempt:
         )
         failed_stage = self.stage
         self.stage = JobStatus.FAILED.value
+        if not self.input:
+            # The failure may be that the record could not be read, and the
+            # callback URL is in it. Without it the sender never hears.
+            try:
+                _ = await self._read_record()
+            except Exception as exc:  # noqa: BLE001 - the failure comes first
+                logger.warning("job_record_not_read", error_type=type(exc).__name__)
         if await self.store.transition(
             self.job_id,
             from_statuses=NON_TERMINAL_STATUSES,
