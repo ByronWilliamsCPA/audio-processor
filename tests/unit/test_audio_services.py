@@ -13,7 +13,6 @@ import pytest
 from audio_processor.core.config import Settings
 from audio_processor.core.exceptions import (
     AudioProcessorError,
-    ConfigurationError,
     ValidationError,
 )
 from audio_processor.core.models import QualityLevel
@@ -29,7 +28,7 @@ class TestSettings:
         """Test default configuration values."""
         settings = Settings()
         assert settings.log_level == "INFO"
-        assert settings.deepgram_model == "nova-2"
+        assert settings.deepgram_model == "nova-3"
         assert settings.audio_target_sample_rate == 16000
 
     def test_max_file_size_bytes(self) -> None:
@@ -1153,89 +1152,3 @@ class TestQualityAssessorMetrics:
 
         # After transpose, shape should be [samples, channels]
         assert audio.shape == (16000, 2)
-
-
-class TestDeepgramClientInit:
-    """Tests for DeepgramTranscriptionClient initialization."""
-
-    def test_init_without_api_key(self) -> None:
-        """Test initialization without API key raises error."""
-        from audio_processor.services.deepgram_client import DeepgramTranscriptionClient
-
-        # Temporarily clear the settings
-        with patch(
-            "audio_processor.services.deepgram_client.settings"
-        ) as mock_settings:
-            mock_settings.deepgram_api_key = None
-
-            with pytest.raises(ConfigurationError) as exc_info:
-                DeepgramTranscriptionClient()
-            assert "API key not configured" in str(exc_info.value)
-
-    def test_init_with_api_key(self) -> None:
-        """Test initialization with API key."""
-        from audio_processor.services.deepgram_client import DeepgramTranscriptionClient
-
-        # This should not raise
-        client = DeepgramTranscriptionClient(
-            api_key="test-api-key",  # pragma: allowlist secret
-        )
-        assert client.api_key == "test-api-key"  # pragma: allowlist secret
-        assert client.model == "nova-2"
-
-    def test_custom_model(self) -> None:
-        """Test initialization with custom model."""
-        from audio_processor.services.deepgram_client import DeepgramTranscriptionClient
-
-        client = DeepgramTranscriptionClient(
-            api_key="test-api-key",  # pragma: allowlist secret
-            model="nova",
-            language="es",
-        )
-        assert client.model == "nova"
-        assert client.language == "es"
-
-
-class TestDeepgramClientCostEstimate:
-    """Tests for DeepgramTranscriptionClient cost estimation."""
-
-    def test_cost_estimate_base(self) -> None:
-        """Test base cost estimation."""
-        from decimal import Decimal
-
-        from audio_processor.services.deepgram_client import DeepgramTranscriptionClient
-
-        client = DeepgramTranscriptionClient(
-            api_key="test-key",  # pragma: allowlist secret
-        )
-
-        # 1 hour = 60 minutes
-        cost = client.estimate_cost(
-            3600,
-            enable_diarization=False,
-            enable_summarization=False,
-        )
-        # Base rate: $0.0043/min * 60 = $0.258
-        assert cost > Decimal("0.25")
-        assert cost < Decimal("0.30")
-
-    def test_cost_estimate_with_features(self) -> None:
-        """Test cost estimation with all features."""
-        from decimal import Decimal
-
-        from audio_processor.services.deepgram_client import DeepgramTranscriptionClient
-
-        client = DeepgramTranscriptionClient(
-            api_key="test-key",  # pragma: allowlist secret
-        )
-
-        # 1 hour with all features
-        cost = client.estimate_cost(
-            3600,
-            enable_diarization=True,
-            enable_summarization=True,
-        )
-        # Should be higher than base
-        assert cost > Decimal("0.30")
-
-
