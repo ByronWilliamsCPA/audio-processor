@@ -102,6 +102,9 @@ async def require_api_key(
 def _client_identifier(request: Request, x_api_key: str | None) -> str:
     """Derive a rate-limit identifier from the API key or client address.
 
+    A key counts only when authentication checks it. Otherwise any caller could
+    get a new allowance, and spend more, by sending a new header value.
+
     Args:
         request (Request): The incoming request.
         x_api_key (str | None): The API key header value, if present.
@@ -109,7 +112,7 @@ def _client_identifier(request: Request, x_api_key: str | None) -> str:
     Returns:
         str: A stable identifier for the caller.
     """
-    if x_api_key:
+    if x_api_key and settings.auth_required:
         # Bucket per key without holding the raw secret as a map key. The
         # builtin (non-cryptographic) hash is sufficient for an in-process
         # rate-limit bucket id and avoids retaining the key material.
