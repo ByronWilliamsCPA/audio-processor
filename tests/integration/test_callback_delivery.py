@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import shutil
+import ssl
 import subprocess
 import sys
 from typing import TYPE_CHECKING
@@ -20,6 +22,7 @@ from tests.integration.loop_guard import event_loop_stays_free  # noqa: F401
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
+    from pathlib import Path
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -312,3 +315,85 @@ async def test_a_service_at_debug_level_logs_neither_the_url_nor_the_secret(
     assert "callback_sent" in logged
     assert SECRET not in logged
     assert _TOKEN not in logged
+
+
+async def test_a_proxy_named_in_the_environment_is_not_used(
+    receiver: CallbackReceiver,
+    allow: Callable[..., None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Over http a proxy would be handed the secret and the URL, and its answer
+    # would be logged as the receiver's.
+    proxy = CallbackReceiver()
+    for name in ("NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    for name in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"):
+        monkeypatch.setenv(name, proxy.url)
+    allow(receiver)
+    try:
+        await _send(receiver, JobStatus.COMPLETED)
+    finally:
+        proxy.close()
+
+    assert proxy.calls == []
+    assert receiver.states() == ["completed"]
+
+
+@pytest.fixture
+def tls(tmp_path: Path) -> tuple[Path, ssl.SSLContext]:
+    """Make a certificate of our own for 127.0.0.1, as a private network would."""
+    certificate, key = tmp_path / "receiver.crt", tmp_path / "receiver.key"
+    subprocess.run(  # noqa: S603 - arguments are written here
+        [
+            shutil.which("openssl") or "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=receiver",
+            "-addext",
+            "subjectAltName=IP:127.0.0.1",
+            "-keyout",
+            str(key),
+            "-out",
+            str(certificate),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=60,
+    )
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(certificate, key)
+    return certificate, context
+
+
+@pytest.mark.parametrize("trusted", [True, False])
+async def test_https_callbacks_need_a_certificate_that_is_trusted(
+    tls: tuple[Path, ssl.SSLContext],
+    allow: Callable[..., None],
+    monkeypatch: pytest.MonkeyPatch,
+    trusted: bool,
+) -> None:
+    certificate, context = tls
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+    if trusted:
+        monkeypatch.setenv("SSL_CERT_FILE", str(certificate))
+    receiver = CallbackReceiver(tls=context)
+    allow(receiver, callback_allow_http=False, callback_max_attempts=1)
+    try:
+        with structlog.testing.capture_logs() as events:
+            await _send(receiver, JobStatus.COMPLETED)
+    finally:
+        receiver.close()
+
+    assert receiver.url.startswith("https://")
+    assert receiver.states() == (["completed"] if trusted else [])
+    assert [event["event"] for event in events] == [
+        "callback_sent" if trusted else "callback_failed"
+    ]
+    _assert_private(events, "")

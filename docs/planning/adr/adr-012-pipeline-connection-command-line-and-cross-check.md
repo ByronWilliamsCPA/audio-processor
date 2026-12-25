@@ -45,6 +45,10 @@ them.
 - Any other URL is refused at submission with `CALLBACK_URL_NOT_ALLOWED`, and checked again before each send.
 - The scheme is `https`. `CALLBACK_ALLOW_HTTP=true` also allows `http`. A user name or password in the URL is refused.
 - Redirects are not followed.
+- Callbacks are sent straight to the host. `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` are ignored: a proxy would look
+  the allowed host up for itself and, over `http`, be given the secret and the URL. `SSL_CERT_FILE` and `SSL_CERT_DIR`
+  still apply, for a receiver with a private certificate authority. A receiver that can only be reached through a proxy
+  cannot be used.
 - `CALLBACK_SECRET` (at least 16 printable ASCII characters) is required with the list and is sent in the
   `X-Callback-Secret` header. The contract asks for a shared-secret header and does not name it.
 - Logs hold the host of a callback URL and nothing else of it, and never the secret.

@@ -7,8 +7,9 @@ Delivery is best effort and held in memory, so ``GET /api/v1/status`` stays the
 record of a job.
 
 ``callback_url`` is chosen by whoever submits a job. It may therefore name only
-a host the operator listed, redirects are not followed, and nothing of the URL
-beyond its host, and never the shared secret, is written to a log.
+a host the operator listed, redirects are not followed, no proxy from the
+environment is used, and nothing of the URL beyond its host, and never the
+shared secret, is written to a log.
 """
 
 from __future__ import annotations
@@ -386,7 +387,17 @@ class CallbackSender:
             headers[SECRET_HEADER] = secret.get_secret_value()
         limit = settings.callback_timeout_seconds
         if self._client is None:
-            self._client = httpx.AsyncClient(timeout=limit)
+            # #CRITICAL: security: never through a proxy named in the
+            # environment. A proxy looks the allowed host up for itself and,
+            # over http, is handed the secret and the URL, and its answer is
+            # taken for the receiver's. With a transport of its own httpx
+            # ignores those variables and still reads SSL_CERT_FILE, so a
+            # private certificate authority keeps working.
+            # #VERIFY: tests/integration/test_callback_delivery.py sets a proxy
+            # and sends over https to a certificate of its own.
+            self._client = httpx.AsyncClient(
+                transport=httpx.AsyncHTTPTransport(), timeout=limit
+            )
         async with self._slots:
             try:
                 # #EDGE: timing: httpx limits each read and write, so a receiver

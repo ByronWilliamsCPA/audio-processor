@@ -9,7 +9,10 @@ import json
 import threading
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    import ssl
 
 SECRET = "callback-secret-5d0f8a3c1b9e"  # pragma: allowlist secret
 
@@ -26,6 +29,9 @@ class Call:
 class CallbackReceiver:
     """Record callbacks and answer them as a test says.
 
+    Args:
+        tls: Server context, to be reached over https instead of http.
+
     Attributes:
         calls: Every request received, in order.
         statuses: Statuses to answer with first; then 200.
@@ -34,7 +40,8 @@ class CallbackReceiver:
         trickle: Answer headers one slow line at a time.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, tls: ssl.SSLContext | None = None) -> None:
+        self._scheme = "http" if tls is None else "https"
         self.calls: list[Call] = []
         self.statuses: list[int] = []
         self.location: str | None = None
@@ -56,6 +63,13 @@ class CallbackReceiver:
 
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self._server.daemon_threads = True
+        if tls is not None:
+            # The handshake is left to the handler's thread.
+            self._server.socket = tls.wrap_socket(
+                self._server.socket, server_side=True, do_handshake_on_connect=False
+            )
+            # A client that rejects the certificate is what a test wants.
+            self._server.handle_error = lambda request, client_address: None
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
 
@@ -67,7 +81,7 @@ class CallbackReceiver:
     @property
     def url(self) -> str:
         """Origin of the receiver."""
-        return f"http://{self.host}"
+        return f"{self._scheme}://{self.host}"
 
     def states(self) -> list[str]:
         """The ``state`` of each callback, in the order received."""
