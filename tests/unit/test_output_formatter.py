@@ -1,0 +1,300 @@
+"""Text and subtitle outputs, and the render_artifacts entry point."""
+
+from __future__ import annotations
+
+import re
+
+import pytest
+from docling_core.types.doc.webvtt import WebVTTCueVoiceSpan, WebVTTFile
+
+from audio_processor.core.exceptions import AudioProcessorError, ErrorCode
+from audio_processor.core.models import UtteranceKind
+from audio_processor.services.transcript_formatter import (
+    ARTIFACT_CONTENT_TYPES,
+    DRAFT_NOTICE,
+    render_artifacts,
+)
+
+from .output_factories import (
+    make_context,
+    make_result,
+    make_utterance,
+    meeting,
+)
+
+pytestmark = pytest.mark.unit
+
+SRT_TIME = re.compile(
+    r"^(\d\d):(\d\d):(\d\d),(\d{3}) --> (\d\d):(\d\d):(\d\d),(\d{3})$"
+)
+
+
+def srt_cues(srt: str) -> list[tuple[float, float, list[str]]]:
+    """Parse SubRip strictly: any stray line fails the test."""
+    cues = []
+    for number, block in enumerate(srt.strip("\n").split("\n\n"), 1):
+        index, timing, *lines = block.split("\n")
+        assert index == str(number)
+        match = SRT_TIME.match(timing)
+        assert match, timing
+        h1, m1, s1, ms1, h2, m2, s2, ms2 = (int(g) for g in match.groups())
+        cues.append(
+            (
+                h1 * 3600 + m1 * 60 + s1 + ms1 / 1000,
+                h2 * 3600 + m2 * 60 + s2 + ms2 / 1000,
+                lines,
+            )
+        )
+    return cues
+
+
+def vtt_texts(vtt: str) -> list[str]:
+    """Parse WebVTT with docling and return the decoded text of each cue."""
+
+    def texts(components) -> list[str]:
+        found: list[str] = []
+        for item in components:
+            component = getattr(item, "component", item)
+            inner = getattr(component, "internal_text", None)
+            if inner is None:
+                found.append(component.text)
+            else:
+                found.extend(texts(inner.components))
+        return found
+
+    parsed = WebVTTFile.parse(vtt)
+    return [" ".join(texts(cue.payload)) for cue in parsed.cue_blocks]
+
+
+def test_every_named_artifact_is_returned():
+    artifacts = render_artifacts(meeting(), make_context())
+
+    assert list(artifacts) == list(ARTIFACT_CONTENT_TYPES)
+    assert set(artifacts) == {
+        "transcript.txt",
+        "transcript_simple.txt",
+        "transcript.srt",
+        "transcript.vtt",
+        "transcript.html",
+        "docling_dom.json",
+        "review.json",
+        "TranscriptMetadata.json",
+    }
+    assert all(content.endswith("\n") for content in artifacts.values())
+
+
+def test_the_same_job_renders_the_same_bytes():
+    assert render_artifacts(meeting(), make_context()) == render_artifacts(
+        meeting(), make_context()
+    )
+
+
+def test_content_types_cannot_be_changed_by_a_caller():
+    with pytest.raises(TypeError):
+        ARTIFACT_CONTENT_TYPES["transcript.html"] = "text/plain"  # type: ignore[index]
+
+
+def test_text_has_the_notice_and_one_line_per_turn():
+    artifacts = render_artifacts(meeting(), make_context())
+
+    assert artifacts["transcript.txt"].splitlines() == [
+        DRAFT_NOTICE,
+        "",
+        "[00:00:00] Speaker 1: Good morning. I call the meeting to order. "
+        "Our first item is the annual review.",
+        "[00:00:09] Speaker 2: The fund returned 4.7% net of fees.",
+        "[00:00:14] Speaker 1: Thank you, Commissioner Okonkwo.",
+    ]
+    assert artifacts["transcript_simple.txt"].splitlines()[-1] == (
+        "Speaker 1: Thank you, Commissioner Okonkwo."
+    )
+
+
+def test_every_human_readable_artifact_says_it_is_a_draft():
+    artifacts = render_artifacts(meeting(), make_context())
+
+    for name in ("transcript.txt", "transcript_simple.txt", "transcript.vtt"):
+        assert DRAFT_NOTICE in artifacts[name], name
+    assert "not reviewed" in artifacts["transcript.srt"]
+    assert "has not been reviewed" in artifacts["transcript.html"]
+    assert '"review_status": "machine_draft"' in artifacts["TranscriptMetadata.json"]
+    assert '"status": "machine_draft"' in artifacts["review.json"]
+
+
+def test_subtitle_cues_are_short_ordered_and_complete():
+    long = " ".join(f"word{i}" for i in range(120)) + "."
+    result = make_result(
+        make_utterance(1, long, 0.0, 50.0),
+        make_utterance(2, "Yes.", 50.5, 50.6, speaker="speaker_1"),
+        make_utterance(3, "And the last one.", 55.0, 57.0),
+    )
+
+    cues = srt_cues(render_artifacts(result, make_context())["transcript.srt"])
+
+    spoken = cues[1:]
+    for start, end, lines in spoken:
+        assert 1 <= len(lines) <= 2
+        assert all(len(line) <= 42 for line in lines), lines
+        assert 0 < end - start <= 7.0
+    assert [start for start, _, _ in spoken] == sorted(s for s, _, _ in spoken)
+    text = " ".join(line for _, _, lines in spoken for line in lines)
+    expected = f"Speaker 1: {long} Speaker 2: Yes. Speaker 1: And the last one."
+    assert text == expected
+
+
+def test_a_very_short_cue_is_lengthened_only_into_silence():
+    result = make_result(
+        make_utterance(1, "Yes.", 1.0, 1.1),
+        make_utterance(2, "No.", 1.5, 1.6, speaker="speaker_1"),
+        make_utterance(3, "Fine.", 9.0, 9.1),
+    )
+
+    cues = srt_cues(render_artifacts(result, make_context())["transcript.srt"])[1:]
+
+    assert [(start, end) for start, end, _ in cues] == [
+        (1.0, 1.5),
+        (1.5, 2.3),
+        (9.0, 9.8),
+    ]
+
+
+def test_people_talking_at_once_keep_their_own_times():
+    result = make_result(
+        make_utterance(1, "I think that we should wait.", 0.0, 3.0),
+        make_utterance(2, "No, not at all.", 1.0, 2.5, speaker="speaker_1"),
+    )
+
+    cues = srt_cues(render_artifacts(result, make_context())["transcript.srt"])[1:]
+
+    assert [(start, end) for start, end, _ in cues] == [(0.0, 3.0), (1.0, 2.5)]
+
+
+def test_a_word_longer_than_a_line_is_split():
+    address = "https://example.org/" + "a" * 90
+    result = make_result(make_utterance(1, address, 0.0, 3.0))
+
+    cues = srt_cues(render_artifacts(result, make_context())["transcript.srt"])[1:]
+
+    lines = [line for _, _, cue_lines in cues for line in cue_lines]
+    assert all(len(line) <= 42 for line in lines)
+    assert "".join(lines).replace("Speaker 1:", "") == address
+
+
+HOSTILE = (
+    '<script>alert("x")</script> a --> b AT&T </v> <v Evil> {{7*7}} '
+    "00:00:01.000 --> 00:00:02.000"
+)
+
+
+@pytest.mark.security
+def test_hostile_words_stay_text_in_vtt():
+    result = make_result(make_utterance(1, HOSTILE, 0.0, 6.0))
+
+    vtt = render_artifacts(result, make_context())["transcript.vtt"]
+
+    parsed = WebVTTFile.parse(vtt)
+    timings = [line for line in vtt.splitlines() if "-->" in line]
+    assert len(timings) == len(parsed.cue_blocks), "no line can pose as a timing"
+    assert "<script>" not in vtt
+    spoken = " ".join(vtt_texts(vtt)[1:])
+    assert spoken.startswith('Speaker 1: <script>alert("x")</script> a -> b AT&T </v>')
+    voices = [
+        item.component.start_tag.annotation
+        for cue in parsed.cue_blocks
+        for item in cue.payload
+        if isinstance(item.component, WebVTTCueVoiceSpan)
+    ]
+    assert set(voices) == {"Speaker 1"}
+
+
+@pytest.mark.security
+def test_hostile_words_cannot_break_srt_timing():
+    result = make_result(
+        make_utterance(1, HOSTILE + "\n\n99\n", 0.0, 6.0),
+    )
+
+    srt = render_artifacts(result, make_context())["transcript.srt"]
+
+    cues = srt_cues(srt)
+    assert sum("-->" in line for line in srt.splitlines()) == len(cues)
+
+
+def test_sounds_are_shown_without_a_speaker_and_break_the_turn():
+    result = make_result(
+        make_utterance(1, "That is all", 0.0, 2.0),
+        make_utterance(2, "laughter", 2.0, 3.0, kind=UtteranceKind.AUDIO_EVENT),
+        make_utterance(3, "I have.", 3.0, 4.0),
+    )
+
+    artifacts = render_artifacts(result, make_context())
+
+    assert artifacts["transcript_simple.txt"].splitlines()[2:] == [
+        "Speaker 1: That is all",
+        "[laughter]",
+        "Speaker 1: I have.",
+    ]
+    assert vtt_texts(artifacts["transcript.vtt"])[1:] == [
+        "Speaker 1: That is all",
+        "[laughter]",
+        "I have.",
+    ]
+    assert "laughter" not in artifacts["docling_dom.json"]
+    assert '"kind": "audio_event"' in artifacts["TranscriptMetadata.json"]
+
+
+def test_a_transcript_without_speaker_labels_names_nobody():
+    result = make_result(
+        make_utterance(1, "Hello there.", 0.0, 2.0, speaker=None),
+    )
+
+    artifacts = render_artifacts(result, make_context())
+
+    assert artifacts["transcript_simple.txt"].splitlines()[2] == "Hello there."
+    assert "<v " not in artifacts["transcript.vtt"]
+    for name, content in artifacts.items():
+        assert "Speaker 1" not in content, name
+        assert "Unknown speaker" not in content, name
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        make_result(),
+        make_result(make_utterance(1, "   ", 0.0, 1.0)),
+        make_result(
+            make_utterance(1, "music", 0.0, 9.0, kind=UtteranceKind.AUDIO_EVENT),
+            transcript="(music)",
+        ),
+    ],
+    ids=["nothing", "blank", "only-sounds"],
+)
+def test_no_speech_fails_instead_of_writing_empty_files(result):
+    with pytest.raises(AudioProcessorError) as error:
+        render_artifacts(result, make_context())
+
+    assert error.value.error_code == ErrorCode.NO_SPEECH
+
+
+def test_text_without_utterances_is_a_parse_error():
+    result = make_result(transcript="words that have no times")
+
+    with pytest.raises(AudioProcessorError) as error:
+        render_artifacts(result, make_context())
+
+    assert error.value.error_code == ErrorCode.TRANSCRIPT_PARSE_ERROR
+
+
+def test_the_summary_stays_out_of_text_and_subtitles():
+    result = meeting(summary="The committee met.\nThe report was accepted.")
+
+    artifacts = render_artifacts(result, make_context())
+
+    for name in (
+        "transcript.txt",
+        "transcript_simple.txt",
+        "transcript.srt",
+        "transcript.vtt",
+    ):
+        assert "committee met" not in artifacts[name], name
+    for name in ("transcript.html", "docling_dom.json", "TranscriptMetadata.json"):
+        assert "The committee met." in artifacts[name], name
