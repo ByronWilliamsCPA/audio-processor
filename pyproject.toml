@@ -150,7 +150,7 @@ audio = [
     "python-multipart>=0.0.6",  # File upload support
 
     # Audio signal processing
-    "librosa>=0.10.0",
+    "numpy>=1.26.0",
     "soundfile>=0.12.1",
 
     # Speech-to-text (Deepgram Nova-2)
