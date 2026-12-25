@@ -274,3 +274,22 @@ def test_bad_times_keep_the_word():
     word = parse(json.dumps(body).encode()).words[0]
 
     assert (word.start, word.end) == (2.0, 2.0)
+
+
+@pytest.mark.parametrize(
+    ("requested", "languages", "reported"),
+    [
+        ("multi", ["es", "en"], "es"),
+        ("multi", [], "multi"),
+        ("multi", None, "multi"),
+        ("en", ["es"], "en"),
+    ],
+)
+def test_multilingual_reports_the_most_spoken_language(requested, languages, reported):
+    body = minimal([{"word": "hello", "start": 0.0, "end": 1.0}])
+    if languages is not None:
+        body["results"]["channels"][0]["alternatives"][0]["languages"] = languages
+
+    result = parse(json.dumps(body).encode(), ASRRequest(language=requested))
+
+    assert result.metadata.language == reported
