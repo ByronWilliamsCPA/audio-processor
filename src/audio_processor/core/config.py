@@ -6,13 +6,56 @@ Pydantic-settings handles the parsing and validation.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
-from typing import Literal
+from typing import Final, Literal
 from urllib.parse import urlsplit
 
 import platformdirs
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# A shared secret is sent as a header value and has to resist guessing.
+_CALLBACK_SECRET: Final = re.compile(r"[\x21-\x7e]{16,}")
+_HOST_ENTRY_FORM: Final = (
+    "CALLBACK_ALLOWED_HOSTS is a comma-separated list of host or host:port "
+    "entries, without a scheme, a path or a wildcard"
+)
+
+
+def parse_callback_hosts(value: str) -> frozenset[tuple[str, int | None]]:
+    """Read the list of hosts a callback may be sent to.
+
+    Args:
+        value (str): Comma-separated ``host`` or ``host:port`` entries.
+
+    Returns:
+        frozenset[tuple[str, int | None]]: Lower-case ASCII host names with the
+        port, or None for the default port of the URL's scheme.
+
+    Raises:
+        ValueError: If an entry is anything but a host with an optional port.
+    """
+    hosts: set[tuple[str, int | None]] = set()
+    for entry in (part.strip() for part in value.split(",")):
+        if not entry:
+            continue
+        # #CRITICAL: security: this list is what stops a caller from having the
+        # service post to any address it can reach, so an entry that could be
+        # read two ways is refused rather than guessed at.
+        # #VERIFY: tests/unit/test_callback_rules.py.
+        parts = urlsplit(f"//{entry}")
+        host, port = parts.hostname, parts.port
+        if (
+            not host
+            or parts.netloc != entry
+            or "@" in entry
+            or "*" in entry
+            or any(c.isspace() for c in entry)
+        ):
+            raise ValueError(_HOST_ENTRY_FORM)
+        hosts.add((host.encode("idna").decode("ascii"), port))
+    return frozenset(hosts)
 
 
 class Settings(BaseSettings):
@@ -226,6 +269,14 @@ class Settings(BaseSettings):
     # ==========================================================================
     # API Configuration
     # ==========================================================================
+    public_base_url: str = Field(
+        default="",
+        description=(
+            "Address clients reach the API at, such as https://audio.example. "
+            "Completion callbacks link to results under it; without it the "
+            "link is a path."
+        ),
+    )
     api_host: str = Field(
         default="0.0.0.0",  # noqa: S104
         description="API server host",
@@ -264,10 +315,47 @@ class Settings(BaseSettings):
         description="Length of the rate-limit window in seconds",
     )
 
-    @field_validator("deepgram_api_key", "elevenlabs_api_key", mode="before")
+    # ==========================================================================
+    # Status callbacks
+    # ==========================================================================
+    callback_allowed_hosts: str = Field(
+        default="",
+        description=(
+            "Comma-separated host or host:port entries that callback_url may "
+            "name. Empty turns callbacks off. An entry without a port allows "
+            "only the default port of the URL's scheme."
+        ),
+    )
+    callback_secret: SecretStr | None = Field(
+        default=None,
+        description=(
+            "Sent in the X-Callback-Secret header of every callback so the "
+            "receiver can check the sender. Required with allowed hosts."
+        ),
+    )
+    callback_allow_http: bool = Field(
+        default=False,
+        description="Allow callbacks over http, which sends the secret unencrypted",
+    )
+    callback_timeout_seconds: float = Field(
+        default=10.0,
+        ge=0.1,
+        le=60.0,
+        description="Longest one callback request may take",
+    )
+    callback_max_attempts: int = Field(
+        default=3,
+        ge=1,
+        le=10,
+        description="Most times one callback is sent before it is given up",
+    )
+
+    @field_validator(
+        "deepgram_api_key", "elevenlabs_api_key", "callback_secret", mode="before"
+    )
     @classmethod
     def _blank_key_is_unset(cls, value: object) -> object:
-        """Treat an empty or whitespace-only API key as not configured.
+        """Treat an empty or whitespace-only key or secret as not configured.
 
         Args:
             value (object): Raw value from the environment or caller.
@@ -278,6 +366,70 @@ class Settings(BaseSettings):
         if isinstance(value, str) and not value.strip():
             return None
         return value
+
+    @field_validator("callback_secret")
+    @classmethod
+    def _check_callback_secret(cls, value: SecretStr | None) -> SecretStr | None:
+        """Refuse a secret that is too weak or cannot be a header value.
+
+        Args:
+            value (SecretStr | None): Configured secret.
+
+        Returns:
+            SecretStr | None: The value unchanged.
+
+        Raises:
+            ValueError: If it is short or holds more than visible ASCII.
+        """
+        if value is not None and not _CALLBACK_SECRET.fullmatch(
+            value.get_secret_value()
+        ):
+            msg = "CALLBACK_SECRET needs 16 or more visible ASCII characters"
+            raise ValueError(msg)
+        return value
+
+    @field_validator("callback_allowed_hosts")
+    @classmethod
+    def _check_callback_hosts(cls, value: str) -> str:
+        """Refuse a list of hosts that cannot be read, at startup.
+
+        Args:
+            value (str): Configured entries.
+
+        Returns:
+            str: The value unchanged.
+        """
+        _ = parse_callback_hosts(value)
+        return value
+
+    @field_validator("public_base_url")
+    @classmethod
+    def _check_public_base_url(cls, value: str) -> str:
+        """Refuse a base address that could not be joined to a path.
+
+        Args:
+            value (str): Configured address.
+
+        Returns:
+            str: The address without a trailing slash.
+
+        Raises:
+            ValueError: If it is not a plain http or https address.
+        """
+        address = value.strip().rstrip("/")
+        if not address:
+            return ""
+        parts = urlsplit(address)
+        if (
+            parts.scheme not in {"http", "https"}
+            or not parts.hostname
+            or "@" in parts.netloc
+            or parts.query
+            or parts.fragment
+        ):
+            msg = "PUBLIC_BASE_URL must be an http or https address without a query"
+            raise ValueError(msg)
+        return address
 
     @field_validator("redis_url")
     @classmethod
@@ -332,6 +484,16 @@ class Settings(BaseSettings):
         return self.audio_max_duration_hours * 3600
 
     @property
+    def callback_host_set(self) -> frozenset[tuple[str, int | None]]:
+        """Hosts a callback may be sent to.
+
+        Returns:
+            frozenset[tuple[str, int | None]]: Parsed
+            ``callback_allowed_hosts``; empty when callbacks are off.
+        """
+        return parse_callback_hosts(self.callback_allowed_hosts)
+
+    @property
     def api_key_set(self) -> frozenset[str]:
         """Configured API keys as a set.
 
@@ -340,6 +502,21 @@ class Settings(BaseSettings):
         """
         raw = self.api_keys.get_secret_value()
         return frozenset(key.strip() for key in raw.split(",") if key.strip())
+
+    @model_validator(mode="after")
+    def _check_callbacks_have_secret(self) -> Settings:
+        """Ensure no callback is ever sent without the shared secret.
+
+        Returns:
+            Settings: The validated settings instance.
+
+        Raises:
+            ValueError: If hosts are allowed and no secret is set.
+        """
+        if self.callback_host_set and self.callback_secret is None:
+            msg = "CALLBACK_ALLOWED_HOSTS requires CALLBACK_SECRET"
+            raise ValueError(msg)
+        return self
 
     @model_validator(mode="after")
     def _check_auth_has_keys(self) -> Settings:

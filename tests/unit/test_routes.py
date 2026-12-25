@@ -20,6 +20,7 @@ import anyio.to_thread
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 
 from audio_processor.api import app, routes
 from audio_processor.api.routes import ARTIFACT_KEYS, _get_job_store
@@ -50,6 +51,8 @@ def client() -> TestClient:
 def isolate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Give each test an empty store and its own directories."""
     _get_job_store().clear()
+    # A callback sender belongs to the event loop of the request that made it.
+    monkeypatch.setattr(app.state, "callbacks", None, raising=False)
     monkeypatch.setattr(settings, "audio_temp_dir", str(tmp_path / "temp"))
     monkeypatch.setattr(settings, "artifact_dir", str(tmp_path / "artifacts"))
 
@@ -208,6 +211,8 @@ class TestProcessAudioRoute:
         self, client: TestClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(settings, "asr_keyterms", "Hortense")
+        monkeypatch.setattr(settings, "callback_allowed_hosts", "example.org")
+        monkeypatch.setattr(settings, "callback_secret", SecretStr("s" * 16))
 
         response = _upload(client, callback_url="https://example.org/done")
 

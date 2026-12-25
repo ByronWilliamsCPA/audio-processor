@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from arq import ArqRedis
 
     from audio_processor.core.job_store import JobRecord, JobStore
+    from audio_processor.services.callbacks import CallbackSender
 
 logger = get_logger(__name__)
 
@@ -75,7 +76,11 @@ async def _still_queued(job_id: str, pool: ArqRedis) -> bool:
 
 
 async def fail_if_lost(
-    job_id: str, record: JobRecord, store: JobStore, pool: ArqRedis | None
+    job_id: str,
+    record: JobRecord,
+    store: JobStore,
+    pool: ArqRedis | None,
+    callbacks: CallbackSender | None = None,
 ) -> JobRecord:
     """Mark an abandoned job failed.
 
@@ -87,6 +92,7 @@ async def fail_if_lost(
         record (JobRecord): Its record.
         store (JobStore): Job records.
         pool (ArqRedis | None): Queue connection, if the API has one.
+        callbacks (CallbackSender | None): Tells the job's sender it failed.
 
     Returns:
         JobRecord: The record as it is now.
@@ -120,11 +126,19 @@ async def fail_if_lost(
     ):
         logger.warning("job_lost", job_id=job_id, error_code=code.value)
         values = record.get("input")
-        upload = (
-            cast("dict[str, object]", values).get("file_path")
-            if isinstance(values, dict)
-            else None
+        job_input = (
+            cast("dict[str, object]", values) if isinstance(values, dict) else {}
         )
+        if callbacks is not None:
+            callbacks.notify(
+                job_id,
+                job_input,
+                JobStatus.FAILED,
+                percent=100,
+                error_code=code.value,
+                message=LOST_JOB_MESSAGE,
+            )
+        upload = job_input.get("file_path")
         await anyio.to_thread.run_sync(
             remove_job_files,
             Path(settings.audio_temp_dir),

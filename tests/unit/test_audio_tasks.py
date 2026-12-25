@@ -39,6 +39,8 @@ from audio_processor.jobs import pipeline
 from audio_processor.jobs.audio_tasks import process_audio_job
 from audio_processor.jobs.deadline import StageDeadline
 from audio_processor.services.audio_converter import AudioConverter
+from audio_processor.services.callbacks import CallbackSender
+from tests.callback_receiver import SECRET, CallbackReceiver
 from tests.fake_vendor import FIXTURES, KEY, FakeVendor
 
 if TYPE_CHECKING:
@@ -180,9 +182,9 @@ class Job:
         )
         return self
 
-    async def run(self, attempt: int = 1) -> dict[str, str]:
+    async def run(self, attempt: int = 1, **extra: object) -> dict[str, str]:
         context: dict[str, object] = {"job_store": self.store, "job_try": attempt}
-        return await process_audio_job(context, self.id)
+        return await process_audio_job({**context, **extra}, self.id)
 
     async def record(self) -> dict[str, Any]:
         record = await self.store.get(self.id)
@@ -728,3 +730,37 @@ async def test_a_job_finished_by_another_writer_is_not_brought_back(
     assert record["error"] == "job lost"
     assert vendor.requests == []
     assert job.left_over() == []
+
+
+async def test_a_retry_is_called_back_as_queued_and_then_starts_again(
+    job: Job, vendor: FakeVendor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    receiver = CallbackReceiver()
+    for name, value in {
+        "callback_allowed_hosts": receiver.host,
+        "callback_secret": SecretStr(SECRET),
+        "callback_allow_http": True,
+        "asr_max_attempts": 1,
+    }.items():
+        monkeypatch.setattr(settings, name, value)
+    vendor.statuses = [503]
+    callbacks = CallbackSender()
+    try:
+        await job.submit(callback_url=f"{receiver.url}/status")
+
+        with pytest.raises(Retry):
+            await job.run(callbacks=callbacks)
+        await job.run(attempt=2, callbacks=callbacks)
+        await callbacks.drain()
+    finally:
+        receiver.close()
+
+    assert receiver.states() == [
+        "conditioning",
+        "transcribing",
+        "queued",
+        "conditioning",
+        "transcribing",
+        "assembling",
+        "completed",
+    ]

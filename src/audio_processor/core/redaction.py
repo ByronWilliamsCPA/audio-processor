@@ -63,9 +63,14 @@ def configured_secrets(settings: Settings) -> list[str]:
         settings (Settings): Application settings.
 
     Returns:
-        list[str]: Vendor API keys, accepted API keys and the Redis password.
+        list[str]: Vendor API keys, accepted API keys, the callback secret and
+        the Redis password.
     """
-    keys = (settings.deepgram_api_key, settings.elevenlabs_api_key)
+    keys = (
+        settings.deepgram_api_key,
+        settings.elevenlabs_api_key,
+        settings.callback_secret,
+    )
     values = [key.get_secret_value() for key in keys if key is not None]
     values += settings.api_key_set
     values.append(urlsplit(settings.redis_url).password or "")

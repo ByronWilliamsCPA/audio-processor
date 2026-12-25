@@ -59,6 +59,11 @@ from audio_processor.services.audio_converter import (
     SUPPORTED_SUFFIXES,
     AudioConverter,
 )
+from audio_processor.services.callbacks import (
+    CallbackRefusedError,
+    CallbackSender,
+    check_callback_url,
+)
 from audio_processor.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -142,6 +147,22 @@ def get_job_store(request: Request) -> JobStore:
     if isinstance(store, JobStore):
         return store
     return _default_store
+
+
+def _callbacks(request: Request) -> CallbackSender:
+    """Find the sender of callbacks, making one if startup did not.
+
+    Args:
+        request (Request): The incoming request.
+
+    Returns:
+        CallbackSender: The application's sender.
+    """
+    sender = getattr(request.app.state, "callbacks", None)
+    if not isinstance(sender, CallbackSender):
+        sender = CallbackSender()
+        request.app.state.callbacks = sender
+    return sender
 
 
 def _arq_pool(request: Request) -> ArqRedis | None:
@@ -337,6 +358,29 @@ def _resolve_identifier(value: str | None, field: str, job_id: str) -> str:
         ) from None
 
 
+def _resolve_callback(url: str | None) -> str | None:
+    """Refuse a callback URL nothing will be sent to, before any work.
+
+    Args:
+        url (str | None): What the caller sent.
+
+    Returns:
+        str | None: The URL, or None if there is none.
+
+    Raises:
+        CodedHTTPError: 422 if callbacks are off or the URL is not allowed.
+    """
+    if url is None or not url.strip():
+        return None
+    try:
+        _ = check_callback_url(url.strip())
+    except CallbackRefusedError as exc:
+        raise CodedHTTPError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, exc.message, str(exc.error_code)
+        ) from None
+    return url.strip()
+
+
 def _identifiers(job: JobRecord) -> tuple[uuid.UUID | None, uuid.UUID | None]:
     """Read the identifiers a job was submitted with.
 
@@ -401,7 +445,12 @@ async def process_audio(
     ] = None,
     callback_url: Annotated[
         str | None,
-        Form(description="Webhook URL, stored for completion notification"),
+        Form(
+            description=(
+                "Where to POST each status change. The host must be one the "
+                "operator allows."
+            )
+        ),
     ] = None,
 ) -> ProcessAudioResponse:
     """Submit an audio file for transcription processing.
@@ -419,7 +468,7 @@ async def process_audio(
         language (Annotated[str | None, Form(description="Language code (e.g., 'en', 'es') or 'multi'")]): Language of the recording.
         provider (Annotated[str | None, Form(description='Speech-to-text vendor, deepgram or elevenlabs')]): Vendor to use.
         keyterms (Annotated[list[str] | None, Form(description='Names and terms to expect; repeat or separate by commas')]): Terms the vendor should expect.
-        callback_url (Annotated[str | None, Form(description='Webhook URL, stored for completion notification')]): Stored with the job; nothing is sent yet.
+        callback_url (Annotated[str | None, Form(description='Where to POST each status change. The host must be one the operator allows.')]): Receives a POST at each state change.
 
     Returns:
         ProcessAudioResponse: ProcessAudioResponse with job_id and status URL.
@@ -440,6 +489,7 @@ async def process_audio(
     chosen_language, chosen_provider, terms = _resolve_options(
         language, provider, keyterms
     )
+    callback = _resolve_callback(callback_url)
 
     job_id = str(uuid.uuid4())
     document = _resolve_identifier(document_id, "document_id", job_id)
@@ -490,7 +540,7 @@ async def process_audio(
             enable_diarization=enable_diarization,
             enable_summarization=enable_summarization,
             language=chosen_language,
-            callback_url=callback_url,
+            callback_url=callback,
             provider=chosen_provider,
             keyterms=terms,
             document_id=document,
@@ -519,19 +569,33 @@ async def process_audio(
         }
         store = get_job_store(request)
         await store.create(job_id, record)
+        callbacks = _callbacks(request)
+        values = job_input.model_dump(mode="json")
+        # Before the queue has the job, so that the worker's first callback is
+        # not likely to arrive ahead of this one.
+        callbacks.notify(job_id, values, JobStatus.QUEUED, percent=0)
 
         try:
             await _maybe_enqueue(request, job_id)
         except Exception:
             # Mark the orphaned record FAILED, then surface the error.
-            _ = await store.transition(
+            failure = "Failed to enqueue job for processing"
+            if await store.transition(
                 job_id,
                 from_statuses=NON_TERMINAL_STATUSES,
                 to_status=JobStatus.FAILED.value,
-                error="Failed to enqueue job for processing",
+                error=failure,
                 error_code=ErrorCode.INTERNAL_ERROR.value,
                 completed_at=datetime.now(UTC).isoformat(),
-            )
+            ):
+                callbacks.notify(
+                    job_id,
+                    values,
+                    JobStatus.FAILED,
+                    percent=100,
+                    error_code=ErrorCode.INTERNAL_ERROR.value,
+                    message=failure,
+                )
             raise
 
         logger.info(
@@ -590,7 +654,9 @@ async def _load_job(request: Request, job_id: str) -> JobRecord:
             f"Job not found: {job_id}",
             RequestErrorCode.NOT_FOUND,
         )
-    return await fail_if_lost(job_id, job, store, _arq_pool(request))
+    return await fail_if_lost(
+        job_id, job, store, _arq_pool(request), _callbacks(request)
+    )
 
 
 def _require_completed(job: JobRecord) -> None:

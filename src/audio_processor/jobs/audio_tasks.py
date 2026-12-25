@@ -66,6 +66,7 @@ if TYPE_CHECKING:
 
     from audio_processor.core.job_store import JobStore
     from audio_processor.core.models import TranscriptionResult
+    from audio_processor.services.callbacks import CallbackSender
 
 logger = get_logger(__name__)
 
@@ -117,6 +118,41 @@ class _Attempt:
         self.upload: str | None = None
         self.stage: str = JobStatus.PREPROCESSING.value
         self.started_at: str = _now()
+        self.callbacks: CallbackSender | None = cast(
+            "CallbackSender | None", ctx.get("callbacks")
+        )
+        self.input: dict[str, object] = {}
+        self.announced: JobStatus | None = None
+
+    def _announce(
+        self,
+        status: JobStatus,
+        percent: int,
+        error_code: str | None = None,
+        message: str | None = None,
+    ) -> None:
+        """Send the callback of a state the job has just entered.
+
+        Progress within a state is not a state change and sends nothing. The
+        callback is only queued here, so no receiver can spend the job's time.
+
+        Args:
+            status (JobStatus): State now recorded.
+            percent (int): Share done.
+            error_code (str | None): Why the job failed.
+            message (str | None): The failure, safe to send.
+        """
+        if self.callbacks is None or status is self.announced:
+            return
+        self.announced = status
+        self.callbacks.notify(
+            self.job_id,
+            self.input,
+            status,
+            percent=percent,
+            error_code=error_code,
+            message=message,
+        )
 
     def _progress(self, percent: int, message: str) -> dict[str, object]:
         """Describe how far the job is.
@@ -160,6 +196,7 @@ class _Attempt:
         )
         if not moved:
             raise _SupersededError
+        self._announce(status, percent)
 
     async def _stage(self, function: Callable[[], _T]) -> _T:
         """Run a blocking stage in a thread, within the time budget.
@@ -195,6 +232,7 @@ class _Attempt:
         """
         record = await self.store.get(self.job_id) or {}
         values = cast("dict[str, object]", record.get("input") or {})
+        self.input = values
         upload = values.get("file_path")
         if isinstance(upload, str):
             self.upload = upload
@@ -307,7 +345,7 @@ class _Attempt:
         )
         failed_stage = self.stage
         self.stage = JobStatus.FAILED.value
-        _ = await self.store.transition(
+        if await self.store.transition(
             self.job_id,
             from_statuses=NON_TERMINAL_STATUSES,
             to_status=JobStatus.FAILED.value,
@@ -315,7 +353,8 @@ class _Attempt:
             error_code=code.value,
             completed_at=_now(),
             progress=self._progress(100, f"Failed while {failed_stage}"),
-        )
+        ):
+            self._announce(JobStatus.FAILED, 100, code.value, described)
 
     def _retry_delay(self, error: TranscriptionError) -> float | None:
         """Decide whether the queue should run the job again, and when.
@@ -345,12 +384,15 @@ class _Attempt:
         """
         self.stage = JobStatus.QUEUED.value
         logger.warning("job_will_retry", job_id=self.job_id, delay_seconds=delay)
-        return await self.store.transition(
+        moved = await self.store.transition(
             self.job_id,
             from_statuses=NON_TERMINAL_STATUSES,
             to_status=JobStatus.QUEUED.value,
             progress=self._progress(0, "Waiting to retry after a vendor error"),
         )
+        if moved:
+            self._announce(JobStatus.QUEUED, 0)
+        return moved
 
     async def _give_up_interrupted(self) -> None:
         """Fail a job the queue will not run again after this interruption."""
@@ -390,6 +432,8 @@ class _Attempt:
         """
         status = self.stage  # Replaced in the finally block.
         try:
+            # For the callback URL, which the first state change needs.
+            _ = await self._read_record()
             await self._move(
                 JobStatus.PREPROCESSING,
                 10,
