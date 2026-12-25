@@ -10,15 +10,20 @@ import asyncio
 import json
 import logging
 import socket
+import uuid
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import pytest
 import pytest_asyncio
+from arq import create_pool
+from arq.connections import RedisSettings
 from redis.asyncio import Redis
 
 from audio_processor.core.artifact_store import ARTIFACT_CONTENT_TYPES
 from audio_processor.core.config import settings
-from audio_processor.jobs.queue import enqueue_task
+from audio_processor.core.job_store import RedisJobStore
+from audio_processor.jobs.queue import deserialize_job, enqueue_task, serialize_job
 from tests.fake_vendor import KEY
 from tests.integration.job_env import api_client, submit
 
@@ -153,9 +158,6 @@ async def test_upload_to_every_artifact(
 
 
 async def test_a_job_id_cannot_be_queued_twice(job_env: JobEnv) -> None:
-    from arq import create_pool
-    from arq.connections import RedisSettings
-
     pool: ArqRedis = await create_pool(RedisSettings.from_dsn(job_env.redis_url))
     try:
         await enqueue_task(pool, "process_audio_job", "same", _job_id="same")
@@ -294,3 +296,31 @@ async def test_an_unreachable_vendor_prints_no_key(
     assert "job_failed" in printed
     assert KEY not in printed
     assert KEY not in json.dumps(status)
+
+
+async def test_only_a_job_the_queue_has_forgotten_is_declared_lost(
+    job_env: JobEnv,
+) -> None:
+    """A long wait in a busy queue must not look like a lost job."""
+    waiting, forgotten = str(uuid.uuid4()), str(uuid.uuid4())
+    old = (datetime.now(UTC) - timedelta(days=1)).isoformat()
+    pool = await create_pool(
+        RedisSettings.from_dsn(job_env.redis_url),
+        job_serializer=serialize_job,
+        job_deserializer=deserialize_job,
+    )
+    try:
+        store = RedisJobStore(pool)
+        for job_id in (waiting, forgotten):
+            await store.create(job_id, {"status": "queued", "created_at": old})
+        await enqueue_task(pool, "process_audio_job", waiting, _job_id=waiting)
+
+        async with api_client() as client:
+            assert (await _status(client, waiting))["status"] == "queued"
+            lost = await _status(client, forgotten)
+    finally:
+        await pool.aclose()
+
+    assert lost["status"] == "failed"
+    assert lost["error_code"] == "INTERNAL_ERROR"
+    assert str(lost["error"]).startswith("job lost")
