@@ -49,71 +49,16 @@
 # Add your project's vulnerability exceptions below this line
 
 # ----------------------------------------------------------------------------
-# interrogate/py dependency - CVE-2022-42969 (DISPUTED)
+# pillow - CVE-2026-137940 (no patched release)
 # ----------------------------------------------------------------------------
+# ignoreUntil makes the scan fail again on that date, which enforces the 60-day
+# reassessment rule in docs/known-vulnerabilities.md.
 [[IgnoredVulns]]
-id = "CVE-2022-42969"
+id = "GHSA-rr9w-vmjp-9cg9"
+ignoreUntil = 2027-02-23
 reason = """
-DISPUTED ReDoS vulnerability in py package (transitive dependency of interrogate).
-Only affects Subversion repository path parsing, which this project does not use.
-interrogate is a dev dependency for docstring coverage checking.
-The py package is unmaintained but poses no security risk in this context.
-See: https://nvd.nist.gov/vuln/detail/CVE-2022-42969
-"""
-
-[[IgnoredVulns]]
-id = "PYSEC-2022-42969"
-reason = """
-Same as CVE-2022-42969 - DISPUTED ReDoS in py package via interrogate.
-Dev dependency only, affects SVN parsing which is not used.
-"""
-
-[[IgnoredVulns]]
-id = "PYSEC-2026-139"
-reason = """
-CVE-2026-4538 in torch 2.9.1. CVSS:3.1 AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H (7.8 HIGH, local-only).
-No patched version exists upstream (PyTorch PR #176791 is open but unmerged; OSV marks
-last_affected as 2.10.0 with no fixed version identified). torch enters via the [ml] extra
-(direct) and the [audio] extra (transitive via silero-vad); the production Dockerfile runs
-uv sync --frozen --no-dev with no --extra flags so neither extra is installed at runtime.
-Exploitation requires a local attacker with a valid user account on the same machine,
-not applicable to a containerised CI/CD or cloud deployment model. Documented in
-docs/known-vulnerabilities.md with reassess-by 2026-07-26.
-"""
-
-[[IgnoredVulns]]
-id = "GHSA-w596-4wvx-j9j6"
-reason = """
-GitHub Security Advisory for py ReDoS (same as CVE-2022-42969).
-DISPUTED vulnerability affecting SVN path parsing.
-interrogate (dev dependency) transitively requires py, but this project
-does not interact with Subversion repositories.
-"""
-
-# ----------------------------------------------------------------------------
-# torch - CVE-2025-3000 (no patched release; local-only)
-# ----------------------------------------------------------------------------
-[[IgnoredVulns]]
-id = "CVE-2025-3000"
-reason = """
-Local-only vulnerability in torch (CVSS 4.0 AV:L/AC:L/PR:L, low C/I/A impact);
-OSV lists no fixed release (last_affected only). torch enters via the [ml] extra
-(direct) and the [audio] extra (transitive via silero-vad); the production
-Dockerfile runs uv sync --frozen --no-dev with no --extra flags, so torch is not
-installed at runtime. Same compensating controls as PYSEC-2026-139. Documented in
-docs/known-vulnerabilities.md with reassess-by 2026-08-31.
-"""
-
-[[IgnoredVulns]]
-id = "GHSA-rrmf-rvhw-rf47"
-reason = """
-GitHub Security Advisory alias of CVE-2025-3000 (torch, local-only, no patched
-release). See the CVE-2025-3000 entry above and docs/known-vulnerabilities.md.
-"""
-
-[[IgnoredVulns]]
-id = "PYSEC-2025-194"
-reason = """
-PyPI advisory alias of CVE-2025-3000 (torch, local-only, no patched release).
-See the CVE-2025-3000 entry above and docs/known-vulnerabilities.md.
+CVE-2026-137940: ImageMath integer divide and modulo can crash the process on a crafted TIFF.
+No patched release exists (last_affected is 13.0.0, the latest version). Pillow is a transitive
+dependency of docling-core. This service never opens images and never calls PIL.ImageMath, so
+the vulnerable code cannot be reached. Documented in docs/known-vulnerabilities.md.
 """
