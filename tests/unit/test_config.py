@@ -40,3 +40,19 @@ class TestAuthRequiresKeys:
         settings = Settings(api_keys="super-secret")
         assert "super-secret" not in repr(settings)
         assert "super-secret" not in str(settings.model_dump())
+
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_blank_api_key_counts_as_unset(value: str) -> None:
+    """An empty variable in an env file must not look like a configured key."""
+    settings = Settings(deepgram_api_key=value, elevenlabs_api_key=value)
+    assert settings.deepgram_api_key is None
+    assert settings.elevenlabs_api_key is None
+
+
+def test_asr_defaults() -> None:
+    """Deepgram Nova-3 is the default and audio is kept out of model training."""
+    settings = Settings()
+    assert settings.asr_provider == "deepgram"
+    assert settings.deepgram_model == "nova-3"
+    assert settings.deepgram_mip_opt_out is True

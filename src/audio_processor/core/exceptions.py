@@ -34,9 +34,13 @@ Usage:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from enum import StrEnum
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Final
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     # Type for exception details - allows common JSON-serializable types
     # Allows nesting for complex error contexts
     ErrorDetails = dict[
@@ -45,6 +49,41 @@ if TYPE_CHECKING:
     ]
 else:
     ErrorDetails = dict
+
+
+class ErrorCode(StrEnum):
+    """Machine-readable failure codes used in job records and API bodies."""
+
+    INVALID_FILE_TYPE = "INVALID_FILE_TYPE"
+    FILE_TOO_LARGE = "FILE_TOO_LARGE"
+    FILE_TOO_SHORT = "FILE_TOO_SHORT"
+    QUALITY_TOO_LOW = "QUALITY_TOO_LOW"
+    NO_SPEECH = "NO_SPEECH"
+    ASR_NOT_CONFIGURED = "ASR_NOT_CONFIGURED"
+    ASR_AUTH_ERROR = "ASR_AUTH_ERROR"
+    ASR_ERROR = "ASR_ERROR"
+    ASR_TIMEOUT = "ASR_TIMEOUT"
+    TRANSCRIPT_PARSE_ERROR = "TRANSCRIPT_PARSE_ERROR"
+    OUTCOME_UNKNOWN = "OUTCOME_UNKNOWN"
+    INTERNAL_ERROR = "INTERNAL_ERROR"
+
+
+ERROR_HTTP_STATUS: Final[Mapping[ErrorCode, int]] = MappingProxyType(
+    {
+        ErrorCode.INVALID_FILE_TYPE: 400,
+        ErrorCode.FILE_TOO_LARGE: 413,
+        ErrorCode.FILE_TOO_SHORT: 422,
+        ErrorCode.QUALITY_TOO_LOW: 422,
+        ErrorCode.NO_SPEECH: 422,
+        ErrorCode.ASR_NOT_CONFIGURED: 503,
+        ErrorCode.ASR_AUTH_ERROR: 502,
+        ErrorCode.ASR_ERROR: 502,
+        ErrorCode.ASR_TIMEOUT: 504,
+        ErrorCode.TRANSCRIPT_PARSE_ERROR: 502,
+        ErrorCode.OUTCOME_UNKNOWN: 502,
+        ErrorCode.INTERNAL_ERROR: 500,
+    }
+)
 
 
 class ProjectBaseError(Exception):
@@ -459,9 +498,10 @@ class AudioProcessorError(ProjectBaseError):
 
 
 class TranscriptionError(ExternalServiceError):
-    """Transcription service errors.
+    """Speech-to-text errors.
 
-    Raised when transcription via Deepgram or other ASR services fails.
+    Raised when a vendor call fails or its response cannot be used. Messages
+    must never contain credentials or a full vendor response body.
 
     Args:
         message (str): Description of the transcription error.
@@ -470,12 +510,15 @@ class TranscriptionError(ExternalServiceError):
         job_id (str | None): Associated job ID.
         details (ErrorDetails | None): Additional context.
         error_code (str | None): Machine-readable error code.
+        transient (bool): True only when sending the request again cannot
+            repeat work the vendor may already have billed.
 
     Example:
         >>> raise TranscriptionError(
-        ...     "Deepgram API rate limit exceeded",
-        ...     service_name="Deepgram",
+        ...     "Rate limit exceeded",
+        ...     service_name="deepgram",
         ...     status_code=429,
+        ...     transient=True,
         ... )
     """
 
@@ -483,11 +526,12 @@ class TranscriptionError(ExternalServiceError):
         self,
         message: str,
         *,
-        service_name: str = "Deepgram",
+        service_name: str = "asr",
         status_code: int | None = None,
         job_id: str | None = None,
         details: ErrorDetails | None = None,
         error_code: str | None = None,
+        transient: bool = False,
     ) -> None:
         details = details or {}
         if job_id:
@@ -497,12 +541,14 @@ class TranscriptionError(ExternalServiceError):
             service_name=service_name,
             status_code=status_code,
             details=details,
-            error_code=error_code or "TRANSCRIPTION_ERROR",
+            error_code=error_code or ErrorCode.ASR_ERROR,
         )
+        self.transient = transient
 
 
 # Export all exceptions
 __all__ = [
+    "ERROR_HTTP_STATUS",
     "APIError",
     "AudioProcessorError",
     "AuthenticationError",
@@ -510,6 +556,7 @@ __all__ = [
     "BusinessLogicError",
     "ConfigurationError",
     "DatabaseError",
+    "ErrorCode",
     "ExternalServiceError",
     "ProjectBaseError",
     "ResourceNotFoundError",

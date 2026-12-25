@@ -104,7 +104,7 @@ class TestWorkerSettings:
     def test_worker_settings_configuration(self) -> None:
         """Test WorkerSettings has correct configuration."""
         assert WorkerSettings.max_jobs == 10
-        assert WorkerSettings.job_timeout == 600  # From settings.job_timeout_seconds
+        assert WorkerSettings.job_timeout == 1800  # From settings.job_timeout_seconds
         assert (
             WorkerSettings.keep_result == 86400
         )  # From settings.job_result_ttl_seconds
