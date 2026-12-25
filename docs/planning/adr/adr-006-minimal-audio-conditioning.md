@@ -57,9 +57,11 @@ The review also found faults in the conversion that did run:
    length.
 7. **Restrict what FFmpeg may open.** Every FFmpeg and ffprobe call gets a list of allowed container formats and may
    read local files only. Playlist formats are not on the list. A call that reads an upload also gets a list of the
-   decoders that may be handed its data: every audio decoder, and every video decoder except the picture formats that
-   only a file name can select (SVG among them). The list is made from the installed build, once per process, because
-   decoder names differ between builds and FFmpeg takes no list of refused ones.
+   decoders that may be handed its packets: every audio decoder, and every video decoder except the picture formats
+   that only a file name can select (SVG among them). The list is made from the installed build, once per process,
+   because decoder names differ between builds and FFmpeg takes no list of refused ones. `ffprobe` still starts a
+   decoder for every stream, because it gives up on the file otherwise, so the header of a subtitle track does reach
+   its decoder.
 8. **Duration comes from ffprobe.** The file's SHA-256 hash is recorded and used to recognise a saved response
    (ADR-007).
 

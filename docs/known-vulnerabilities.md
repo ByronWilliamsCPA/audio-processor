@@ -82,11 +82,13 @@ how the service behaves, and so need checking when it changes:
   demuxers** (`services/audio_converter.py`, `INPUT_RESTRICTIONS`). This keeps
   uploads away from librist (Mbed TLS, cJSON), libssh and ZeroMQ (krb5), and
   the DASH and IMF demuxers (libxml2).
-- **FFmpeg is told which decoders may be handed upload data**
+- **FFmpeg is told which decoders may be handed the packets of an upload**
   (`-codec_whitelist`, `services/audio_converter.py`): every audio decoder, and
   every video decoder except the picture formats that only a file name can
-  select, SVG among them. No subtitle or data decoder is on the list. This keeps
-  upload data away from librsvg (libxml2). See "libxml2 and the SVG decoder".
+  select, SVG among them. No subtitle or data decoder is on the list, so none is
+  handed a packet. This keeps upload data away from librsvg (libxml2). See
+  "libxml2 and the SVG decoder", which also says what still reaches a decoder
+  that is not on the list.
 - **No XML parser or database is used by the service** (expat, SQLite).
 - **The container has no display, no setuid files and runs as an unprivileged
   user** (libX11, libXi, libXrender, util-linux, libacl).
@@ -107,20 +109,31 @@ What is now shown, on both builds, by
 `tests/integration/test_audio_decoders.py` and by tracing the decoder calls over
 crafted files:
 
-- No command of the service hands upload data to librsvg, to another picture
-  format that only a file name selects, or to a subtitle decoder. librsvg
-  parses nothing.
+- No command of the service hands a packet to librsvg, to another picture format
+  that only a file name selects, or to a subtitle decoder. librsvg is given no
+  byte of the upload and parses nothing.
 - For generated files of every accepted type, with common audio codecs, cover
   art, subtitles and a range of video codecs, the verdict, the properties and
   the prepared audio are the same with and without the lists.
+- One difference is known. For an AAC file whose APE tag holds a picture in a
+  refused format (WebP or PPM, say), the duration estimated for the upload
+  changes: by under 1 percent with a small picture, by much more with a large
+  uncompressed one, where the estimate is far too long either way. The prepared
+  audio is the same.
 
 What is not shown, and why the `.trivyignore` entries stay:
 
 - librsvg is still **started**, without data. `ffprobe` opens a decoder for
-  every stream to describe it and refuses the whole file if it cannot, and
-  `avformat_find_stream_info` opens one without any list for a stream that is
-  still unknown at the end of a file. Its librsvg wrapper does nothing until it
-  gets data; that comes from reading the FFmpeg 7.1.6 source.
+  every stream to describe it and refuses the whole file if it cannot. With
+  FFmpeg 6.1.1, `avformat_find_stream_info` also opens one without any list for a
+  stream that is still unknown at the end of a file; no such open was seen with
+  7.1.6. FFmpeg's librsvg wrapper does nothing until it gets data; that comes
+  from reading the FFmpeg 7.1.6 source.
+- **Subtitle track headers still reach their decoders**, as they did before.
+  Because `ffprobe` must start a decoder for every stream, it has a second,
+  complete list, and starting a subtitle decoder reads the header stored with
+  the track (an ASS script header, an MP4 `tx3g` entry, a VobSub palette and
+  size). A video with subtitles has to stay accepted, so this was not closed.
 - This closes the route through FFmpeg's decoders. It is not a proof that no
   other code path in FFmpeg reaches libxml2.
 - Whether the flaw in CVE-2026-6653 itself could be triggered through librsvg

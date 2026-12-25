@@ -10,9 +10,9 @@ Every command that reads a media file limits ffmpeg to local files and to a
 fixed list of container demuxers. Without that, a text upload such as an HLS
 playlist or an ffconcat list makes ffmpeg read other files on the server.
 
-The same commands limit which decoders are handed data. A small tag on an AAC
-upload can otherwise name almost any picture decoder, SVG included, and
-ffprobe decodes the picture while it looks at the file.
+The same commands limit which decoders are handed a stream's packets. A small
+tag on an AAC upload can otherwise name almost any picture decoder, SVG
+included, and ffprobe decodes the picture while it looks at the file.
 """
 
 from __future__ import annotations
@@ -224,8 +224,8 @@ class _DecoderLists:
     """Values for ``-codec_whitelist``, made from the installed FFmpeg.
 
     Attributes:
-        decodable (str): Decoders that may be handed data: every audio decoder,
-            and every video decoder except those of
+        decodable (str): Decoders that may be handed packets: every audio
+            decoder, and every video decoder except those of
             ``PICTURE_CODECS_BY_NAME_ONLY``.
         every (str): Every decoder, for ffprobe to describe streams with.
     """
@@ -318,7 +318,7 @@ def _decode_restrictions() -> tuple[str, ...]:
 
     Returns:
         tuple[str, ...]: ``INPUT_RESTRICTIONS`` and the decoders that may be
-            handed data.
+            handed packets.
     """
     # #CRITICAL: security: an upload chooses its codecs, and so which decoder
     # parses its bytes.
@@ -334,7 +334,9 @@ def _probe_restrictions() -> tuple[str, ...]:
     the whole file if one is refused, so a video or cover art needs a second,
     complete list. FFmpeg puts the first, stricter list back while it reads
     stream data (``avformat_find_stream_info``), so a decoder that is only on
-    the second list is started but handed no packet.
+    the second list is started but handed no packet. Starting it does read the
+    stream's header (codec private data), so a subtitle track's header reaches
+    its decoder.
 
     Returns:
         tuple[str, ...]: The options. Their order matters: the second list
@@ -343,6 +345,9 @@ def _probe_restrictions() -> tuple[str, ...]:
     # #ASSUME: security: ffprobe only describes streams. With -show_frames or
     # -count_frames it would decode with the second list.
     # #VERIFY: tests/unit/test_audio_commands.py rejects those options.
+    # #EDGE: security: a decoder's start-up parses bytes of the upload even when
+    # no packet follows.
+    # #VERIFY: tests/integration/test_audio_decoders.py shows it for VobSub.
     every = _decoder_lists().every
     # The colon with nothing after it is a stream specifier for every stream.
     return (*_decode_restrictions(), "-codec_whitelist:", every)
