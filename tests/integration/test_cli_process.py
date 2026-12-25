@@ -195,6 +195,23 @@ def test_a_second_vendor_that_fails_keeps_the_transcript(
     assert KEY not in result.output
 
 
+def test_time_running_out_after_the_first_vendor_costs_only_the_cross_check(
+    speech: Path, out: Path, vendor: FakeVendor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The first answer arrives piece by piece and ends after the time limit.
+    monkeypatch.setattr(settings, "job_timeout_seconds", 6)
+    vendor.trickle_seconds = 8
+
+    result = _process(speech, out, "--cross-check")
+
+    assert result.exit_code == 3, result.output
+    assert "Cross-check not done [ASR_TIMEOUT]" in result.stderr
+    assert (out / "transcript.txt").read_text()
+    report = json.loads((out / "review.json").read_text())
+    assert any(note.startswith("No cross-check") for note in report["notes"])
+    assert _vendors(vendor) == ["deepgram"]
+
+
 @pytest.mark.parametrize(
     ("options", "differs"),
     [

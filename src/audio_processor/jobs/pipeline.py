@@ -258,7 +258,9 @@ def require_second_key(primary: str | None) -> None:
 def cross_check_deadline(deadline: StageDeadline) -> StageDeadline:
     """Give the second vendor what is left, less the time to write the files.
 
-    An attempt whose own budget ran out raises ``JobTimeoutError``.
+    It never raises: the first transcript is paid for by now, so an attempt
+    whose budget ran out only leaves nothing for the second vendor. The command
+    line writes its files without a time limit, and would lose them otherwise.
 
     Args:
         deadline (StageDeadline): The attempt's time budget.
@@ -270,7 +272,11 @@ def cross_check_deadline(deadline: StageDeadline) -> StageDeadline:
         _MAX_WRITE_RESERVE_SECONDS,
         settings.job_timeout_seconds * _WRITE_RESERVE_SHARE,
     )
-    return StageDeadline(deadline.remaining() - reserve)
+    try:
+        left = deadline.remaining()
+    except JobTimeoutError:
+        left = 0.0
+    return StageDeadline(left - reserve)
 
 
 def failed_cross_check(vendor: str, code: ErrorCode, message: str) -> CrossCheckRun:

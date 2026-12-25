@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -49,6 +50,8 @@ class FakeVendor:
         received: Set once a request has arrived.
         release: While cleared, requests are read but not answered.
         held: Vendors ``release`` holds back; empty means both.
+        trickle_seconds: Spread each answer's body over this long, in pieces, so
+            that no single read is slow but the whole answer is.
     """
 
     def __init__(self, host: str = "127.0.0.1", port: int = 0) -> None:
@@ -60,6 +63,7 @@ class FakeVendor:
         self.release = threading.Event()
         self.release.set()
         self.held: set[str] = set()
+        self.trickle_seconds = 0.0
         vendor = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -119,9 +123,26 @@ class FakeVendor:
             handler.send_header("Content-Type", "application/json")
             handler.send_header("Content-Length", str(len(body)))
             handler.end_headers()
-            _ = handler.wfile.write(body)
+            self._send(handler, body)
         except (BrokenPipeError, ConnectionResetError):
             pass  # The caller gave up, as some tests intend.
+
+    def _send(self, handler: BaseHTTPRequestHandler, body: bytes) -> None:
+        """Write a response body, at once or in pieces.
+
+        Args:
+            handler: The connection.
+            body: What to send.
+        """
+        if not self.trickle_seconds:
+            _ = handler.wfile.write(body)
+            return
+        pieces = 16
+        size = len(body) // pieces + 1
+        for start in range(0, len(body), size):
+            _ = handler.wfile.write(body[start : start + size])
+            handler.wfile.flush()
+            time.sleep(self.trickle_seconds / pieces)
 
     def close(self) -> None:
         """Answer anything held and stop listening."""
