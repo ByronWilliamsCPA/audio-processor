@@ -7,9 +7,12 @@ the checks that branch protection requires, under exactly these names.
 
 from __future__ import annotations
 
+import json
 import re
+import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -166,3 +169,54 @@ def test_a_blocked_gate_can_report_its_result(workflow: str) -> None:
 
     assert "*.actions.githubusercontent.com:443" in allowed
     assert "results-receiver.actions.githubusercontent.com:443" in allowed
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="jq is on GitHub runners")
+@pytest.mark.parametrize(
+    ("changes", "threshold", "passes"),
+    [
+        ({}, "80", True),
+        ({"killed": 75, "survived": 20}, "80", True),  # 5 timeouts count.
+        ({"killed": 75, "survived": 20}, "81", False),
+        ({"killed": 0, "survived": 0, "timeout": 0, "total": 0}, "0", False),
+        ({"check_was_interrupted_by_user": 1}, "80", False),
+        ({}, "eighty", False),
+    ],
+    ids=["good", "at-limit", "below", "nothing-tested", "interrupted", "bad-limit"],
+)
+def test_the_mutation_job_fails_below_its_score(
+    changes: dict[str, int], threshold: str, passes: bool, tmp_path: Path
+) -> None:
+    stats = {
+        "killed": 85,
+        "survived": 10,
+        "total": 100,
+        "no_tests": 0,
+        "skipped": 0,
+        "suspicious": 0,
+        "timeout": 5,
+        "check_was_interrupted_by_user": 0,
+        "segfault": 0,
+    } | changes
+    (tmp_path / "mutants").mkdir()
+    (tmp_path / "mutants" / "mutmut-cicd-stats.json").write_text(json.dumps(stats))
+    step = _step(_job("mutation-testing.yml", "mutation"), "Check the mutation score")
+
+    status = _bash(
+        step["run"],
+        tmp_path,
+        {"THRESHOLD": threshold, "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md")},
+    )
+
+    assert (status == 0) is passes
+
+
+def test_the_mutation_job_mutates_files_that_exist() -> None:
+    root = _WORKFLOWS.parents[1]
+    config = tomllib.loads((root / "pyproject.toml").read_text("utf-8"))
+    mutmut = config["tool"]["mutmut"]
+
+    named = mutmut["only_mutate"] + mutmut["pytest_add_cli_args_test_selection"]
+
+    # A renamed module would otherwise drop out of the score without a word.
+    assert [path for path in named if not (root / path).is_file()] == []

@@ -820,6 +820,31 @@ generate a harness that imports the package and runs it with `uv run --with athe
 
 ---
 
+### The mutation testing job cannot test anything and reports 100%
+
+- **Priority**: High
+- **Category**: CI/CD, Testing
+- **Discovered**: 2026-12-25
+
+**Issue**: The org `python-mutation.yml` passes `--paths-to-mutate`, `--tests-dir` and `--no-progress`, which mutmut 3
+rejects, hides that with `|| true`, and reports a score of 100 when the total is 0. The template's `[tool.mutmut]`
+(`paths_to_mutate` and `tests_dir` as strings) also crashes mutmut 3 with a `TypeError`.
+
+**Context**: Running the job's command locally with mutmut 3.8.1.
+
+**Suggested Fix**: In the reusable workflow, configure mutmut only through `pyproject.toml`, drop `|| true`, and fail
+when no mutant was tested. In the template, write `source_paths` and `pytest_add_cli_args_test_selection` as arrays.
+
+**Affected Files**:
+
+- `ByronWilliamsCPA/.github/.github/workflows/python-mutation.yml`
+- `{{cookiecutter.project_slug}}/.github/workflows/mutation-testing.yml`
+- `{{cookiecutter.project_slug}}/pyproject.toml`
+- `{{cookiecutter.project_slug}}/noxfile.py`
+- `{{cookiecutter.project_slug}}/.mutmut_config`
+
+---
+
 ## Submitting Feedback
 
 Once you've collected feedback, you can:

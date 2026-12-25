@@ -209,7 +209,11 @@ Ensures test quality with [mutmut](https://mutmut.readthedocs.io/).
 - Verifies tests catch the mutations
 - Measures test effectiveness
 
-**Configuration**: `pyproject.toml` → `[tool.mutmut]`
+**Configuration**: `pyproject.toml` → `[tool.mutmut]` names the mutated modules
+and their tests.
+
+**Workflow**: `.github/workflows/mutation-testing.yml` runs weekly and fails
+below a score of 80%.
 
 **Usage**:
 

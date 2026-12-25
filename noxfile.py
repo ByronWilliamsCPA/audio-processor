@@ -468,7 +468,7 @@ def mutate(session: nox.Session) -> None:
         session.run("mutmut", "results")
     else:
         # Run mutation testing
-        session.run("mutmut", "run", "--no-progress")
+        session.run("mutmut", "run")
         session.run("mutmut", "results")
 
 

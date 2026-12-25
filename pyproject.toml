@@ -125,7 +125,7 @@ dev = [
     "interrogate>=1.7.0",
     "nox>=2024.10.16",  # Fixed: was 2025 (typo)
     "nox-uv>=0.6.3",    # Fixed: max available version is 0.6.3, not 1.0.0
-    "mutmut>=3.3.1",
+    "mutmut>=3.8",
     # Google Cloud Assured OSS (optional - uncomment if using Assured OSS)
     "google-auth>=2.0.0",
     # "google-cloud-assured-oss>=0.1.0",  # Package not yet available in PyPI
@@ -601,11 +601,32 @@ require-yield-section-when-yielding-values = false
 
 # Mutation Testing Configuration (mutmut)
 [tool.mutmut]
-paths_to_mutate = "src/"
-backup = false
-runner = "uv run pytest -x --assert=plain -o addopts=''"
-tests_dir = "tests/"
-dict_synonyms = "Struct, NamedStruct"
+# The code that turns a paid vendor response into the transcript. These modules
+# do no I/O, so their tests are fast and a surviving mutant points at a missing
+# assertion. .github/workflows/mutation-testing.yml runs them weekly.
+source_paths = ["src/"]
+only_mutate = [
+    "src/audio_processor/asr/deepgram.py",
+    "src/audio_processor/asr/elevenlabs.py",
+    "src/audio_processor/asr/keyterms.py",
+    "src/audio_processor/asr/utterances.py",
+    "src/audio_processor/core/redaction.py",
+    "src/audio_processor/services/review.py",
+    "src/audio_processor/services/transcript_formatter.py",
+    "src/audio_processor/services/turns.py",
+]
+pytest_add_cli_args_test_selection = [
+    "tests/unit/test_asr_deepgram.py",
+    "tests/unit/test_asr_elevenlabs.py",
+    "tests/unit/test_asr_hostile_values.py",
+    "tests/unit/test_asr_keyterms.py",
+    "tests/unit/test_asr_utterances.py",
+    "tests/unit/test_output_formatter.py",
+    "tests/unit/test_output_review.py",
+    "tests/unit/test_output_turns.py",
+    "tests/unit/test_redaction.py",
+]
+pytest_add_cli_args = ["--no-cov", "-p", "no:cacheprovider"]
 
 # pip-audit Configuration
 # The org reusable workflow (python-ci.yml) reads ignore-vuln from this

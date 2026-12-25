@@ -58,7 +58,7 @@ uv run pytest tests/e2e/ -v --tb=short -m "e2e"
 
 ### Mutation Testing
 ```bash
-uv run mutmut run --paths-to-mutate=src/
+uv run mutmut run  # what it mutates: [tool.mutmut]
 ```
 
 ## Coverage Standards

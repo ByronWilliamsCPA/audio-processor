@@ -207,6 +207,7 @@ docker-compose.override.yml
 
 # Mutation testing
 .mutmut-cache
+mutants/
 
 # MyPy
 .mypy_cache/
