@@ -245,10 +245,26 @@ def test_unexpected_speaker_ids_are_unknown():
     assert parse(body).words[0].speaker is None
 
 
-def test_detected_language_uses_two_letters():
-    body = {"text": "a", "language_code": "spa", "words": [word("a", 0, 1)]}
+@pytest.mark.parametrize(
+    ("detected", "language"),
+    [
+        ("spa", "es"),
+        ("swe", "sv"),
+        ("ara", "ar"),
+        ("tur", "tr"),
+        ("vie", "vi"),
+        ("ukr", "uk"),
+        ("cmn", "zh"),
+        # Cantonese has no two-letter code.
+        ("yue", "yue"),
+    ],
+)
+def test_detected_language_uses_two_letters(detected, language):
+    body = {"text": "a", "language_code": detected, "words": [word("a", 0, 1)]}
 
-    assert parse(body, ASRRequest(language="multi")).metadata.language == "es"
+    result = parse(body, ASRRequest(language="multi"))
+
+    assert result.metadata.language == language
 
 
 @pytest.mark.parametrize(

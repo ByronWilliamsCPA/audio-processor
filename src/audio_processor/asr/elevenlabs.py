@@ -58,22 +58,35 @@ _PRICE_PER_HOUR: Final = Decimal("0.20")
 _KEYTERM_PRICE_PER_HOUR: Final = Decimal("0.05")
 
 _SPEAKER: Final = re.compile(r"speaker_([0-9]+)")
-# ElevenLabs reports ISO 639-3 codes; documents expect the two-letter form.
-_TWO_LETTER_CODES: Final[dict[str, str]] = {
-    "deu": "de",
-    "eng": "en",
-    "fra": "fr",
-    "hin": "hi",
-    "ita": "it",
-    "jpn": "ja",
-    "kor": "ko",
-    "nld": "nl",
-    "pol": "pl",
-    "por": "pt",
-    "rus": "ru",
-    "spa": "es",
-    "zho": "zh",
-}
+
+
+def _code_table(pairs: str) -> dict[str, str]:
+    """Read ``three-letter:two-letter`` pairs separated by whitespace.
+
+    Args:
+        pairs (str): The pairs.
+
+    Returns:
+        dict[str, str]: Two-letter code by three-letter code.
+    """
+    return {pair[:3]: pair[4:] for pair in pairs.split()}
+
+
+# ElevenLabs reports ISO 639-3 codes; documents expect the two-letter form where
+# one exists. This covers its language list, plus cmn for Mandarin.
+_TWO_LETTER_CODES: Final = _code_table(
+    """
+    afr:af amh:am ara:ar asm:as aze:az bel:be ben:bn bos:bs bul:bg cat:ca ces:cs
+    cmn:zh cym:cy dan:da deu:de ell:el eng:en est:et fas:fa fin:fi fra:fr ful:ff
+    gle:ga glg:gl guj:gu hau:ha heb:he hin:hi hrv:hr hun:hu hye:hy ibo:ig ind:id
+    isl:is ita:it jav:jv jpn:ja kan:kn kat:ka kaz:kk khm:km kir:ky kor:ko kur:ku
+    lao:lo lav:lv lin:ln lit:lt ltz:lb lug:lg mal:ml mar:mr mkd:mk mlt:mt mon:mn
+    mri:mi msa:ms mya:my nep:ne nld:nl nor:no nya:ny oci:oc ori:or pan:pa pol:pl
+    por:pt pus:ps ron:ro rus:ru sin:si slk:sk slv:sl sna:sn snd:sd som:so spa:es
+    srp:sr swa:sw swe:sv tam:ta tel:te tgk:tg tha:th tur:tr ukr:uk urd:ur uzb:uz
+    vie:vi wol:wo xho:xh zho:zh zul:zu
+    """
+)
 
 
 class ElevenLabsProvider:
