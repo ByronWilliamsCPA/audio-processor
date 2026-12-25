@@ -1,459 +1,560 @@
-"""Transcript output formatters.
+"""Render every transcript artifact from one transcription.
 
-This module provides transcript formatting for multiple output formats:
-- Plain text with speaker labels
-- SRT subtitles
-- VTT subtitles (future)
+``render_artifacts`` is the entry point. It cleans the transcript once, merges
+utterances into turns once, and renders each file from that one view, so the
+files cannot disagree with each other. Given the same inputs it returns the same
+bytes.
 """
 
 from __future__ import annotations
 
+import heapq
+import html
 import json
+import math
+import re
+import unicodedata
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Final, NamedTuple
 
-from audio_processor.utils.logging import get_logger
+from audio_processor.core.exceptions import (
+    AudioProcessorError,
+    ErrorCode,
+    ValidationError,
+)
+from audio_processor.core.models import UtteranceKind
+from audio_processor.services.dom_builder import build_document
+from audio_processor.services.html_transcript import render_html
+from audio_processor.services.review import build_review
+from audio_processor.services.transcript_metadata_builder import (
+    build_transcript_metadata,
+)
+from audio_processor.services.turns import (
+    clean_text,
+    format_clock,
+    merge_turns,
+    prepared_result,
+    seconds_to_ms,
+    speaker_labels,
+    utterance_pieces,
+)
 
 if TYPE_CHECKING:
-    from audio_processor.core.models import TranscriptionResult
+    from collections.abc import Mapping, Sequence
 
-logger = get_logger(__name__)
+    from audio_processor.core.models import ArtifactContext, TranscriptionResult
+    from audio_processor.services.turns import Piece, SpeakerLabels, Turn
+
+DRAFT_NOTICE: Final = (
+    "Machine-generated draft transcript. Not reviewed by a person. "
+    "Words, names and speaker labels may be wrong."
+)
+# The same notice cut to fit one subtitle cue.
+_NOTICE_CUE: Final = (
+    "Machine-generated draft, not reviewed.",
+    "Words and speaker names may be wrong.",
+)
+_NOTICE_SECONDS: Final = 3.0
+_NOTICE_MIN_SECONDS: Final = 1.0
+
+CUE_MAX_CHARS: Final = 42
+CUE_MAX_LINES: Final = 2
+CUE_MAX_SECONDS: Final = 7.0
+CUE_MIN_SECONDS: Final = 0.8
+# A silence this long inside a turn starts a new cue.
+_CUE_BREAK_SILENCE: Final = 2.0
+_SENTENCE_ENDS: Final = (".", "?", "!")
+# Any run of hyphens before ">", because replacing only "-->" in "--->" would
+# leave another "-->" behind.
+_TIMING_ARROW: Final = re.compile(r"-{2,}>")
+# A cue at least this long closes at the end of a sentence.
+_SENTENCE_BREAK_CHARS: Final = CUE_MAX_CHARS // 2
+
+_TEXT: Final = "text/plain; charset=utf-8"
+_JSON: Final = "application/json"
+ARTIFACT_CONTENT_TYPES: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "transcript.txt": _TEXT,
+        "transcript_simple.txt": _TEXT,
+        "transcript.srt": "application/x-subrip; charset=utf-8",
+        "transcript.vtt": "text/vtt; charset=utf-8",
+        "transcript.html": "text/html; charset=utf-8",
+        "docling_dom.json": _JSON,
+        "review.json": _JSON,
+        "TranscriptMetadata.json": _JSON,
+    }
+)
 
 
-@dataclass(frozen=True)
-class FormattedTranscript:
-    """A formatted transcript in a specific format.
+# =============================================================================
+# Plain text
+# =============================================================================
+
+
+def _plain_text(
+    turns: Sequence[Turn], labels: SpeakerLabels, *, timestamps: bool
+) -> str:
+    """Render one line per turn.
+
+    Args:
+        turns (Sequence[Turn]): Turns in time order.
+        labels (SpeakerLabels): Display labels.
+        timestamps (bool): Whether to start each line with its time.
+
+    Returns:
+        str: The notice, a blank line and the turns.
+    """
+    lines = [DRAFT_NOTICE, ""]
+    for turn in turns:
+        label = (
+            labels.for_speaker(turn.speaker)
+            if turn.kind is UtteranceKind.SPEECH
+            else None
+        )
+        time = f"[{format_clock(turn.start)}] " if timestamps else ""
+        speaker = f"{label}: " if label else ""
+        lines.append(f"{time}{speaker}{turn.text}")
+    return "\n".join(lines) + "\n"
+
+
+# =============================================================================
+# Subtitle cues
+# =============================================================================
+
+
+@dataclass(frozen=True, slots=True)
+class Cue:
+    """One subtitle.
 
     Attributes:
-        content (str): The formatted transcript content.
-        format (str): The format type (txt, srt, vtt).
-        line_count (int): Number of lines/entries in the transcript.
+        start (float): Start in seconds.
+        end (float): End in seconds.
+        lines (tuple[str, ...]): At most two lines of text.
+        speaker (str | None): Speaker label, when a speaker is known.
     """
 
-    content: str
-    format: str
-    line_count: int
+    start: float
+    end: float
+    lines: tuple[str, ...]
+    speaker: str | None
 
 
-class TranscriptFormatter:
-    """Formatter for converting transcriptions to various output formats.
+class _Token(NamedTuple):
+    """A word, or part of one, to be placed in a cue.
 
-    Supports multiple output formats:
-    - Plain text with optional speaker labels and timestamps
-    - SRT subtitle format for video players
-    - VTT subtitle format (WebVTT)
-
-    Example:
-        >>> formatter = TranscriptFormatter()
-        >>> text = formatter.to_text(result, include_speakers=True)
-        >>> srt = formatter.to_srt(result)
+    Attributes:
+        text (str): At most one line of characters.
+        start (float): Start in seconds.
+        end (float): End in seconds.
+        joined (bool): Written without a space after the token before it.
     """
 
-    def to_text(
-        self,
-        transcription: TranscriptionResult,
-        *,
-        include_speakers: bool = True,
-        include_timestamps: bool = False,
-    ) -> FormattedTranscript:
-        """Convert transcription to plain text format.
-
-        Args:
-            transcription (TranscriptionResult): The transcription result.
-            include_speakers (bool): Whether to include speaker labels.
-            include_timestamps (bool): Whether to include timestamps.
-
-        Returns:
-            FormattedTranscript: FormattedTranscript with plain text content.
-        """
-        lines: list[str] = []
-
-        # Build speaker label lookup (speaker.id is an int)
-        speaker_labels: dict[int, str] = {}
-        for speaker in transcription.speakers:
-            speaker_labels[speaker.id] = speaker.label or f"Speaker {speaker.id}"
-
-        for utterance in transcription.utterances:
-            line_parts: list[str] = []
-
-            # Add timestamp if requested (start is in seconds, convert to ms)
-            if include_timestamps:
-                start_ms = int(utterance.start * 1000)
-                timestamp = self._format_timestamp_hms(start_ms)
-                line_parts.append(f"[{timestamp}]")
-
-            # Add speaker label if requested (utterance.speaker is an int)
-            if include_speakers:
-                label = speaker_labels.get(
-                    utterance.speaker, f"Speaker {utterance.speaker}"
-                )
-                line_parts.append(f"{label}:")
-
-            # Add text
-            line_parts.append(utterance.text)
-
-            lines.append(" ".join(line_parts))
-
-        content = "\n".join(lines)
-
-        logger.info(
-            "transcript_formatted_text",
-            line_count=len(lines),
-            include_speakers=include_speakers,
-            include_timestamps=include_timestamps,
-        )
-
-        return FormattedTranscript(
-            content=content,
-            format="txt",
-            line_count=len(lines),
-        )
-
-    def to_srt(
-        self,
-        transcription: TranscriptionResult,
-        *,
-        include_speakers: bool = True,
-        max_chars_per_line: int = 42,
-    ) -> FormattedTranscript:
-        """Convert transcription to SRT subtitle format.
-
-        SRT format:
-        ```
-        1
-        00:00:01,500 --> 00:00:04,000
-        Speaker 1: Hello, how are you?
-
-        2
-        00:00:04,500 --> 00:00:07,000
-        Speaker 2: I'm doing great, thanks!
-        ```
-
-        Args:
-            transcription (TranscriptionResult): The transcription result.
-            include_speakers (bool): Whether to include speaker labels.
-            max_chars_per_line (int): Maximum characters per subtitle line.
-
-        Returns:
-            FormattedTranscript: FormattedTranscript with SRT content.
-        """
-        entries: list[str] = []
-
-        # Build speaker label lookup (speaker.id is an int)
-        speaker_labels: dict[int, str] = {}
-        for speaker in transcription.speakers:
-            speaker_labels[speaker.id] = speaker.label or f"Speaker {speaker.id}"
-
-        for idx, utterance in enumerate(transcription.utterances, start=1):
-            # Format timestamps (start/end are in seconds, convert to ms)
-            start_ms = int(utterance.start * 1000)
-            end_ms = int(utterance.end * 1000)
-            start_time = self._format_srt_timestamp(start_ms)
-            end_time = self._format_srt_timestamp(end_ms)
-
-            # Build subtitle text
-            text = utterance.text
-            if include_speakers:
-                label = speaker_labels.get(
-                    utterance.speaker, f"Speaker {utterance.speaker}"
-                )
-                text = f"{label}: {text}"
-
-            # Wrap long lines
-            wrapped_text = self._wrap_subtitle_text(text, max_chars_per_line)
-
-            # Build SRT entry
-            entry = f"{idx}\n{start_time} --> {end_time}\n{wrapped_text}\n"
-            entries.append(entry)
-
-        content = "\n".join(entries)
-
-        logger.info(
-            "transcript_formatted_srt",
-            subtitle_count=len(entries),
-            include_speakers=include_speakers,
-        )
-
-        return FormattedTranscript(
-            content=content,
-            format="srt",
-            line_count=len(entries),
-        )
-
-    def to_vtt(
-        self,
-        transcription: TranscriptionResult,
-        *,
-        include_speakers: bool = True,
-        max_chars_per_line: int = 42,
-    ) -> FormattedTranscript:
-        """Convert transcription to WebVTT subtitle format.
-
-        VTT format:
-        ```
-        WEBVTT
-
-        00:00:01.500 --> 00:00:04.000
-        Speaker 1: Hello, how are you?
-
-        00:00:04.500 --> 00:00:07.000
-        Speaker 2: I'm doing great, thanks!
-        ```
-
-        Args:
-            transcription (TranscriptionResult): The transcription result.
-            include_speakers (bool): Whether to include speaker labels.
-            max_chars_per_line (int): Maximum characters per subtitle line.
-
-        Returns:
-            FormattedTranscript: FormattedTranscript with VTT content.
-        """
-        lines: list[str] = ["WEBVTT", ""]
-
-        # Build speaker label lookup (speaker.id is an int)
-        speaker_labels: dict[int, str] = {}
-        for speaker in transcription.speakers:
-            speaker_labels[speaker.id] = speaker.label or f"Speaker {speaker.id}"
-
-        for utterance in transcription.utterances:
-            # Format timestamps (VTT uses period instead of comma)
-            # start/end are in seconds, convert to ms
-            start_ms = int(utterance.start * 1000)
-            end_ms = int(utterance.end * 1000)
-            start_time = self._format_vtt_timestamp(start_ms)
-            end_time = self._format_vtt_timestamp(end_ms)
-
-            # Build subtitle text
-            text = utterance.text
-            if include_speakers:
-                label = speaker_labels.get(
-                    utterance.speaker, f"Speaker {utterance.speaker}"
-                )
-                text = f"{label}: {text}"
-
-            # Wrap long lines
-            wrapped_text = self._wrap_subtitle_text(text, max_chars_per_line)
-
-            # Add cue
-            lines.append(f"{start_time} --> {end_time}")
-            lines.append(wrapped_text)
-            lines.append("")
-
-        content = "\n".join(lines)
-
-        cue_count = len(transcription.utterances)
-
-        logger.info(
-            "transcript_formatted_vtt",
-            cue_count=cue_count,
-            include_speakers=include_speakers,
-        )
-
-        return FormattedTranscript(
-            content=content,
-            format="vtt",
-            line_count=cue_count,
-        )
-
-    def _format_timestamp_hms(self, ms: int) -> str:
-        """Format milliseconds to HH:MM:SS format.
-
-        Args:
-            ms (int): Time in milliseconds.
-
-        Returns:
-            str: Formatted timestamp string.
-        """
-        total_seconds = ms // 1000
-        hours = total_seconds // 3600
-        minutes = (total_seconds % 3600) // 60
-        seconds = total_seconds % 60
-
-        if hours > 0:
-            return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
-        return f"{minutes:02d}:{seconds:02d}"
-
-    def _format_srt_timestamp(self, ms: int) -> str:
-        """Format milliseconds to SRT timestamp format (HH:MM:SS,mmm).
-
-        Args:
-            ms (int): Time in milliseconds.
-
-        Returns:
-            str: SRT-formatted timestamp string.
-        """
-        hours = ms // 3600000
-        minutes = (ms % 3600000) // 60000
-        seconds = (ms % 60000) // 1000
-        milliseconds = ms % 1000
-
-        return f"{hours:02d}:{minutes:02d}:{seconds:02d},{milliseconds:03d}"
-
-    def _format_vtt_timestamp(self, ms: int) -> str:
-        """Format milliseconds to WebVTT timestamp format (HH:MM:SS.mmm).
-
-        Args:
-            ms (int): Time in milliseconds.
-
-        Returns:
-            str: VTT-formatted timestamp string.
-        """
-        hours = ms // 3600000
-        minutes = (ms % 3600000) // 60000
-        seconds = (ms % 60000) // 1000
-        milliseconds = ms % 1000
-
-        return f"{hours:02d}:{minutes:02d}:{seconds:02d}.{milliseconds:03d}"
-
-    def _wrap_subtitle_text(self, text: str, max_chars: int) -> str:
-        """Wrap text to fit within subtitle line limits.
-
-        Args:
-            text (str): The text to wrap.
-            max_chars (int): Maximum characters per line.
-
-        Returns:
-            str: Wrapped text with newlines.
-        """
-        if len(text) <= max_chars:
-            return text
-
-        words = text.split()
-        lines: list[str] = []
-        current_line: list[str] = []
-        current_length = 0
-
-        for word in words:
-            word_length = len(word)
-
-            if current_length + word_length + len(current_line) > max_chars:
-                if current_line:
-                    lines.append(" ".join(current_line))
-                current_line = [word]
-                current_length = word_length
-            else:
-                current_line.append(word)
-                current_length += word_length
-
-        if current_line:
-            lines.append(" ".join(current_line))
-
-        return "\n".join(lines)
+    text: str
+    start: float
+    end: float
+    joined: bool
 
 
-class ArtifactGenerator:
-    """Generator for all transcript artifacts.
+def _join(words: Sequence[_Token]) -> str:
+    """Put tokens back together as they are written.
 
-    Coordinates the generation of multiple output formats from
-    a single transcription result. Initializes with a default
-    ``TranscriptFormatter`` instance.
+    Args:
+        words (Sequence[_Token]): Tokens in order.
 
-    Example:
-        >>> generator = ArtifactGenerator()
-        >>> artifacts = generator.generate_all(result)
-        >>> for name, content in artifacts.items():
-        ...     print(f"{name}: {len(content)} bytes")
+    Returns:
+        str: The text.
     """
+    text = "".join(f"{'' if w.joined else ' '}{w.text}" for w in words)
+    return text.lstrip(" ")
 
-    def __init__(self) -> None:
-        self.formatter = TranscriptFormatter()
 
-    def generate_all(
-        self,
-        transcription: TranscriptionResult,
-        *,
-        include_docling: bool = True,
-    ) -> dict[str, str]:
-        """Generate all artifact formats.
+def _wrap(words: Sequence[_Token]) -> tuple[str, ...]:
+    """Break words into lines of at most ``CUE_MAX_CHARS`` characters.
 
-        Args:
-            transcription (TranscriptionResult): The transcription result.
-            include_docling (bool): Whether to include Docling DOM (requires DOMBuilder).
+    Args:
+        words (Sequence[_Token]): Words no longer than a line.
 
-        Returns:
-            dict[str, str]: Dictionary mapping artifact names to content.
-        """
-        # Import here to avoid circular imports
-        from audio_processor.services.dom_builder import DOMBuilder  # noqa: PLC0415
+    Returns:
+        tuple[str, ...]: The lines.
+    """
+    lines: list[str] = []
+    for word in words:
+        gap = "" if word.joined else " "
+        if lines and len(lines[-1]) + len(gap) + len(word.text) <= CUE_MAX_CHARS:
+            lines[-1] = f"{lines[-1]}{gap}{word.text}"
+        else:
+            lines.append(word.text)
+    return tuple(lines)
 
-        artifacts: dict[str, str] = {}
 
-        # Plain text transcript
-        text_result = self.formatter.to_text(
-            transcription, include_speakers=True, include_timestamps=True
+def _split_long(piece: Piece) -> list[_Token]:
+    """Cut a token that is longer than a line, such as a web address.
+
+    Each part gets its share of the token's time, so that the parts are shown
+    one after another and not all at once.
+
+    Args:
+        piece (Piece): A word and its times.
+
+    Returns:
+        list[_Token]: Parts that each fit a line.
+    """
+    size = len(piece.text)
+    span = piece.end - piece.start
+    return [
+        _Token(
+            piece.text[i : i + CUE_MAX_CHARS],
+            piece.start + span * i / size,
+            # Counted back from the end, so that a whole token keeps its time.
+            piece.end - span * max(size - i - CUE_MAX_CHARS, 0) / size,
+            piece.joined or i > 0,
         )
-        artifacts["transcript.txt"] = text_result.content
+        for i in range(0, size, CUE_MAX_CHARS)
+    ]
 
-        # Plain text without timestamps
-        text_simple = self.formatter.to_text(
-            transcription, include_speakers=True, include_timestamps=False
+
+def _breaks_before(
+    words: list[_Token],
+    following: _Token,
+    prefix: tuple[_Token, ...],
+) -> bool:
+    """Tell whether the next word needs a new cue.
+
+    Args:
+        words (list[_Token]): Words of the current cue.
+        following (_Token): The next word.
+        prefix (tuple[_Token, ...]): Speaker label shown in the current cue.
+
+    Returns:
+        bool: True when the cue would be too long, too slow, would span a
+        silence, or a sentence has just ended and the cue is not tiny.
+    """
+    shown = [*prefix, *words]
+    sentence_over = (
+        words[-1].text.endswith(_SENTENCE_ENDS)
+        and len(_join(shown)) >= _SENTENCE_BREAK_CHARS
+    )
+    return (
+        sentence_over
+        or len(_wrap([*shown, following])) > CUE_MAX_LINES
+        or following.end - words[0].start > CUE_MAX_SECONDS
+        or following.start - words[-1].end > _CUE_BREAK_SILENCE
+    )
+
+
+def _turn_tokens(turn: Turn) -> list[_Token]:
+    """Split one turn into words that each fit a cue line.
+
+    Args:
+        turn (Turn): The turn.
+
+    Returns:
+        list[_Token]: Words in reading order.
+    """
+    return [
+        part
+        for utterance in turn.utterances
+        for piece in utterance_pieces(utterance)
+        for part in _split_long(piece)
+    ]
+
+
+def _next_cue(
+    words: Sequence[_Token], first: int, speaker: str | None, *, show_speaker: bool
+) -> tuple[Cue, int]:
+    """Cut the cue that starts at one word of a turn.
+
+    Args:
+        words (Sequence[_Token]): Words of the turn.
+        first (int): Position of the cue's first word.
+        speaker (str | None): The turn's speaker label.
+        show_speaker (bool): Whether the cue names the speaker.
+
+    Returns:
+        tuple[Cue, int]: The cue and the position of the next one's first word.
+    """
+    prefix: tuple[_Token, ...] = ()
+    if show_speaker and speaker:
+        prefix = (_Token(f"{speaker}:"[:CUE_MAX_CHARS], 0.0, 0.0, joined=False),)
+    current = [words[first]]
+    stop = first + 1
+    while stop < len(words) and not _breaks_before(current, words[stop], prefix):
+        current.append(words[stop])
+        stop += 1
+    start = current[0].start
+    end = min(max(w.end for w in current), start + CUE_MAX_SECONDS)
+    # The first word of a cue follows the label, if any, after a space.
+    shown = [current[0]._replace(joined=False), *current[1:]]
+    lines = _wrap([*prefix, *shown])
+    # A long label beside a long word can need a third line; drop the label.
+    if len(lines) > CUE_MAX_LINES:
+        lines = _wrap(shown)
+    return Cue(start, max(end, start), lines, speaker), stop
+
+
+def _timed(cues: list[Cue], duration: float) -> list[Cue]:
+    """Order cues and give very short ones time to be read.
+
+    A short cue is lengthened only into silence, never over the next cue.
+    Overlap that is really in the audio is kept.
+
+    Args:
+        cues (list[Cue]): Cues in any order.
+        duration (float): Duration of the recording.
+
+    Returns:
+        list[Cue]: Cues in time order, each ending after it starts.
+    """
+    # A stable sort: cues that start together keep the order they were cut in,
+    # which is the order their speaker names assume.
+    ordered = sorted(cues, key=lambda c: c.start)
+    timed: list[Cue] = []
+    for index, cue in enumerate(ordered):
+        following = ordered[index + 1].start if index + 1 < len(ordered) else duration
+        end = max(cue.end, min(cue.start + CUE_MIN_SECONDS, following))
+        end = max(end, cue.start + 0.001)
+        timed.append(Cue(cue.start, end, cue.lines, cue.speaker))
+    return timed
+
+
+def build_cues(
+    turns: Sequence[Turn], labels: SpeakerLabels, duration: float
+) -> list[Cue]:
+    """Cut the turns into subtitle cues.
+
+    Cues are cut in the order they are shown, not turn by turn, so that the
+    speaker is named whenever the voice on screen changes, also when people
+    talk over each other. Sounds are their own cues and do not count as a
+    change.
+
+    Args:
+        turns (Sequence[Turn]): Turns in time order.
+        labels (SpeakerLabels): Display labels.
+        duration (float): Duration of the recording.
+
+    Returns:
+        list[Cue]: Cues in time order.
+    """
+    words = [_turn_tokens(turn) for turn in turns]
+    # The next uncut word of every turn: (its start, turn, position).
+    waiting = [
+        (tokens[0].start, turn, 0) for turn, tokens in enumerate(words) if tokens
+    ]
+    heapq.heapify(waiting)
+    cues: list[Cue] = []
+    previous: str | None = None
+    while waiting:
+        _, turn, first = heapq.heappop(waiting)
+        sound = turns[turn].kind is UtteranceKind.AUDIO_EVENT
+        speaker = None if sound else labels.for_speaker(turns[turn].speaker)
+        cue, stop = _next_cue(
+            words[turn],
+            first,
+            speaker,
+            show_speaker=not sound and speaker != previous,
         )
-        artifacts["transcript_simple.txt"] = text_simple.content
+        cues.append(cue)
+        if not sound:
+            previous = speaker
+        if stop < len(words[turn]):
+            heapq.heappush(waiting, (words[turn][stop].start, turn, stop))
+    return _timed(cues, duration)
 
-        # SRT subtitles
-        srt_result = self.formatter.to_srt(transcription, include_speakers=True)
-        artifacts["transcript.srt"] = srt_result.content
 
-        # VTT subtitles
-        vtt_result = self.formatter.to_vtt(transcription, include_speakers=True)
-        artifacts["transcript.vtt"] = vtt_result.content
+def _clock_ms(seconds: float, separator: str) -> str:
+    """Format a cue time.
 
-        # Docling DOM
-        if include_docling:
-            builder = DOMBuilder()
-            dom_result = builder.build(transcription)
-            dom_dict = builder.export_to_json(dom_result)
-            artifacts["docling_dom.json"] = json.dumps(dom_dict, indent=2)
+    Args:
+        seconds (float): Offset into the recording.
+        separator (str): Between seconds and milliseconds.
 
-        logger.info(
-            "artifacts_generated",
-            artifact_count=len(artifacts),
-            artifact_names=list(artifacts.keys()),
+    Returns:
+        str: For example ``00:01:02,345``.
+    """
+    total = seconds_to_ms(seconds)
+    return f"{format_clock(total // 1000)}{separator}{total % 1000:03d}"
+
+
+def _notice_cue(cues: Sequence[Cue]) -> Cue:
+    """Make the opening cue that says the captions are a draft.
+
+    It overlaps the first words by at most one second when speech starts at
+    once, so that it is always visible.
+
+    Args:
+        cues (Sequence[Cue]): The transcript's cues.
+
+    Returns:
+        Cue: The notice.
+    """
+    first = cues[0].start if cues else _NOTICE_SECONDS
+    end = min(_NOTICE_SECONDS, max(first, _NOTICE_MIN_SECONDS))
+    return Cue(0.0, end, _NOTICE_CUE, None)
+
+
+def _cue_lines(cue: Cue) -> list[str]:
+    """Keep cue text from being read as a timing line.
+
+    Args:
+        cue (Cue): The cue.
+
+    Returns:
+        list[str]: Its lines.
+    """
+    return [_TIMING_ARROW.sub("->", line) for line in cue.lines]
+
+
+def _srt(cues: Sequence[Cue]) -> str:
+    """Render SubRip subtitles.
+
+    Args:
+        cues (Sequence[Cue]): The transcript's cues.
+
+    Returns:
+        str: The file, starting with the draft notice.
+    """
+    blocks = [
+        "\n".join(
+            [
+                str(number),
+                f"{_clock_ms(cue.start, ',')} --> {_clock_ms(cue.end, ',')}",
+                *_cue_lines(cue),
+            ]
         )
+        for number, cue in enumerate([_notice_cue(cues), *cues], 1)
+    ]
+    return "\n\n".join(blocks) + "\n"
 
-        return artifacts
 
-    def generate_artifact(
-        self,
-        transcription: TranscriptionResult,
-        artifact_name: str,
-    ) -> str | None:
-        """Generate a specific artifact.
+def _vtt(cues: Sequence[Cue], provenance: str) -> str:
+    """Render WebVTT subtitles.
 
-        Args:
-            transcription (TranscriptionResult): The transcription result.
-            artifact_name (str): Name of the artifact to generate.
+    Args:
+        cues (Sequence[Cue]): The transcript's cues.
+        provenance (str): One line naming the engine and date.
 
-        Returns:
-            str | None: Artifact content string, or None if not found.
-        """
-        # Import here to avoid circular imports
-        from audio_processor.services.dom_builder import DOMBuilder  # noqa: PLC0415
+    Returns:
+        str: The file, with the draft notice as a note and as the first cue.
+    """
+    note = _TIMING_ARROW.sub("->", clean_text(provenance))
+    blocks = ["WEBVTT", f"NOTE\n{DRAFT_NOTICE}\n{note}"]
+    for number, cue in enumerate([_notice_cue(cues), *cues], 1):
+        # #CRITICAL: security: a player parses cue text as markup, so vendor
+        # words are escaped. Arrows are shortened first, because docling's WebVTT
+        # parser rejects "-->" even when it is escaped.
+        # #VERIFY: tests parse the file with docling and compare the cue text.
+        text = "\n".join(html.escape(line, quote=False) for line in _cue_lines(cue))
+        if cue.speaker:
+            text = f"<v {html.escape(cue.speaker, quote=False)}>{text}</v>"
+        timing = f"{_clock_ms(cue.start, '.')} --> {_clock_ms(cue.end, '.')}"
+        blocks.append(f"{number}\n{timing}\n{text}")
+    return "\n\n".join(blocks) + "\n"
 
-        if artifact_name == "transcript.txt":
-            result = self.formatter.to_text(
-                transcription, include_speakers=True, include_timestamps=True
-            )
-            return result.content
 
-        if artifact_name == "transcript_simple.txt":
-            result = self.formatter.to_text(
-                transcription, include_speakers=True, include_timestamps=False
-            )
-            return result.content
+# =============================================================================
+# All artifacts
+# =============================================================================
 
-        if artifact_name == "transcript.srt":
-            result = self.formatter.to_srt(transcription, include_speakers=True)
-            return result.content
 
-        if artifact_name == "transcript.vtt":
-            result = self.formatter.to_vtt(transcription, include_speakers=True)
-            return result.content
+def _require_speech(result: TranscriptionResult) -> None:
+    """Refuse to render a transcript that holds no speech.
 
-        if artifact_name == "docling_dom.json":
-            builder = DOMBuilder()
-            dom_result = builder.build(transcription)
-            dom_dict = builder.export_to_json(dom_result)
-            return json.dumps(dom_dict, indent=2)
+    Args:
+        result (TranscriptionResult): The prepared transcript.
 
-        return None
+    Raises:
+        AudioProcessorError: ``TRANSCRIPT_PARSE_ERROR`` when there is text but
+            no utterance to carry it, otherwise ``NO_SPEECH``.
+    """
+    if any(u.kind is UtteranceKind.SPEECH for u in result.utterances):
+        return
+    if result.transcript and not result.utterances:
+        msg = "the transcript has text but no timed utterances"
+        raise AudioProcessorError(msg, error_code=ErrorCode.TRANSCRIPT_PARSE_ERROR)
+    msg = "no speech was recognised in the audio"
+    raise AudioProcessorError(msg, error_code=ErrorCode.NO_SPEECH)
+
+
+def _require_duration(context: ArtifactContext) -> None:
+    """Refuse a duration that no share or cue time can be computed from.
+
+    Args:
+        context (ArtifactContext): Job facts.
+
+    Raises:
+        ValidationError: If the duration is not a positive, finite number.
+    """
+    duration = context.audio_duration_seconds
+    if not (math.isfinite(duration) and duration > 0):
+        msg = "audio duration must be a positive number of seconds"
+        raise ValidationError(msg, field="audio_duration_seconds", value=duration)
+
+
+def _printable(name: str) -> str:
+    """Remove the characters of an upload's name that no file can hold.
+
+    Spaces are kept as they are, because the name identifies the source.
+
+    Args:
+        name (str): Name as the client sent it.
+
+    Returns:
+        str: The name without control characters and lone surrogates.
+    """
+    return "".join(c for c in name if unicodedata.category(c) not in {"Cc", "Cs"})
+
+
+def render_artifacts(
+    result: TranscriptionResult, context: ArtifactContext
+) -> dict[str, str]:
+    """Render every artifact of a finished transcription.
+
+    Any failure is raised, so a job never completes with some artifacts missing.
+    ``AudioProcessorError`` carries ``NO_SPEECH`` or ``TRANSCRIPT_PARSE_ERROR``.
+    ``ValidationError`` means the audio duration is not positive, or a supplied
+    document or trace identifier is not a UUID.
+
+    Args:
+        result (TranscriptionResult): The vendor's transcript.
+        context (ArtifactContext): Job facts, review budget and, for a
+            cross-check, the second transcript.
+
+    Returns:
+        dict[str, str]: File name to file content, one entry for every name in
+        ``ARTIFACT_CONTENT_TYPES``.
+    """
+    _require_duration(context)
+    # #EDGE: security: the client chooses the upload's name, and a surrogate in
+    # it would fail JSON output after the transcription was already paid for.
+    # #VERIFY: test_an_upload_name_with_unencodable_characters_still_renders.
+    context = context.model_copy(
+        update={"source_filename": _printable(context.source_filename)}
+    )
+    prepared = prepared_result(result, context.audio_duration_seconds)
+    _require_speech(prepared)
+    labels = speaker_labels(prepared)
+    turns = merge_turns(prepared.utterances)
+    review = build_review(prepared, context)
+    document = build_document(turns, labels, context, prepared.summary)
+    metadata = build_transcript_metadata(prepared, context, document)
+    cues = build_cues(turns, labels, context.audio_duration_seconds)
+    engine = prepared.metadata
+    provenance = (
+        f"Produced by {engine.provider} ({engine.model}) on "
+        f"{context.created_at.date().isoformat()}."
+    )
+    artifacts = {
+        "transcript.txt": _plain_text(turns, labels, timestamps=True),
+        "transcript_simple.txt": _plain_text(turns, labels, timestamps=False),
+        "transcript.srt": _srt(cues),
+        "transcript.vtt": _vtt(cues, provenance),
+        "transcript.html": render_html(prepared, context, turns, labels, review),
+        "docling_dom.json": json.dumps(
+            document.export_to_dict(), indent=2, ensure_ascii=False
+        )
+        + "\n",
+        "review.json": review.model_dump_json(indent=2) + "\n",
+        "TranscriptMetadata.json": metadata.model_dump_json(indent=2) + "\n",
+    }
+    return {name: artifacts[name] for name in ARTIFACT_CONTENT_TYPES}
