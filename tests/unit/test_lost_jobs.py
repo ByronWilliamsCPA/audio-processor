@@ -8,11 +8,11 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from audio_processor.api.lost_jobs import LOST_JOB_MESSAGE, fail_if_lost
 from audio_processor.core.config import settings
 from audio_processor.core.job_files import upload_path, work_dir
 from audio_processor.core.job_store import InMemoryJobStore
 from audio_processor.jobs.deadline import JOB_TIMEOUT_GRACE_SECONDS
+from audio_processor.jobs.lost_jobs import LOST_JOB_MESSAGE, fail_if_lost
 
 if TYPE_CHECKING:
     from pathlib import Path

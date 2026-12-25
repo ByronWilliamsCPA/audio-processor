@@ -11,6 +11,8 @@ long, or a job is killed during its vendor call and ends as OUTCOME_UNKNOWN.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 import math
 from pathlib import Path
@@ -20,14 +22,15 @@ import anyio
 from arq.connections import RedisSettings
 
 from audio_processor.core.config import settings
-from audio_processor.core.job_files import sweep_orphans
 from audio_processor.core.job_store import RedisJobStore
+from audio_processor.jobs import housekeeping
 from audio_processor.jobs.audio_tasks import process_audio_job
 from audio_processor.jobs.deadline import JOB_TIMEOUT_GRACE_SECONDS
 from audio_processor.jobs.queue import deserialize_job, enqueue_task, serialize_job
 from audio_processor.utils.logging import get_logger, setup_logging
 
 if TYPE_CHECKING:
+    from arq import ArqRedis
     from redis.asyncio import Redis
 
 logger = get_logger(__name__)
@@ -52,21 +55,29 @@ async def startup(ctx: dict[str, object]) -> None:
     store = RedisJobStore(cast("Redis", ctx["redis"]))
     ctx["job_store"] = store
     ctx["stage_limiter"] = anyio.CapacityLimiter(settings.worker_max_jobs)
-    # A crash leaves files behind; no job will delete them.
-    _ = await sweep_orphans(
-        Path(settings.audio_temp_dir),
-        store,
-        older_than_seconds=settings.job_timeout_seconds + JOB_TIMEOUT_GRACE_SECONDS,
+    # A crash leaves jobs and files behind that no job will ever settle.
+    temp_dir = Path(settings.audio_temp_dir)
+    pool = cast("ArqRedis", ctx["redis"])
+    await housekeeping.tidy(temp_dir, store, pool)
+    ctx["housekeeping"] = asyncio.create_task(
+        housekeeping.keep_tidy(
+            temp_dir, store, pool, interval_seconds=housekeeping.INTERVAL_SECONDS
+        )
     )
     logger.info("worker_starting", max_jobs=settings.worker_max_jobs)
 
 
-async def shutdown(ctx: dict[str, object]) -> None:  # noqa: ARG001 - arq's signature
-    """Note that a worker process is stopping.
+async def shutdown(ctx: dict[str, object]) -> None:
+    """Stop the housekeeping of a worker process that is ending.
 
     Args:
         ctx (dict[str, object]): Context shared with every job.
     """
+    task = cast("asyncio.Task[None] | None", ctx.pop("housekeeping", None))
+    if task is not None:
+        _ = task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
     logger.info("worker_stopping")
 
 

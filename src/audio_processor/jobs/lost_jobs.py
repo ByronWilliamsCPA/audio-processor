@@ -1,8 +1,9 @@
 """Declare a job lost when nothing can finish it any more (ADR-004).
 
 A worker that is killed leaves its job unfinished. The queue runs it again,
-but not if it has no attempts left or its queue entry is gone. There is no
-separate process to notice: the check runs when someone asks about the job.
+but not if it has no attempts left or its queue entry is gone. The check runs
+when someone asks about the job, and from the worker's housekeeping for the
+jobs nobody asks about.
 """
 
 from __future__ import annotations

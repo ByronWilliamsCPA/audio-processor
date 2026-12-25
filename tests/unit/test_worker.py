@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import logging
 import os
@@ -50,6 +51,13 @@ async def test_startup_prepares_the_context_and_removes_orphans(
     assert not orphan.exists()
     assert "worker_starting" in caplog.text
     assert logging.getLogger("arq").handlers == []
+    repeating = context["housekeeping"]
+    assert isinstance(repeating, asyncio.Task)
+    assert not repeating.done()
+
+    await shutdown(context)
+
+    assert repeating.cancelled()
 
 
 @pytest.mark.asyncio

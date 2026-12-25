@@ -1,8 +1,8 @@
 """The temporary files of one job: where they are and when they are deleted.
 
 The API writes the upload, the worker prepares audio beside it, and both
-delete: the worker when a job ends, the API when it declares a job lost, and a
-sweep at worker startup for what a crash left behind. Every name starts with the
+delete: the worker when a job ends, either one when it declares a job lost, and
+a sweep the worker runs from time to time for what a crash left behind. Every name starts with the
 job id, so nothing else in the directory is ever touched::
 
     {temp}/{job_id}.input{suffix}   the upload, kept until the job ends
@@ -134,6 +134,18 @@ def _job_entries(temp_dir: Path) -> list[tuple[str, Path, float]]:
             continue
         found.append((match["job_id"], entry, modified))
     return found
+
+
+def job_ids_with_files(temp_dir: Path) -> list[str]:
+    """List the jobs that have temporary files.
+
+    Args:
+        temp_dir (Path): Directory shared by the API and the worker.
+
+    Returns:
+        list[str]: Job identifiers, each once.
+    """
+    return list(dict.fromkeys(job_id for job_id, _, _ in _job_entries(temp_dir)))
 
 
 async def sweep_orphans(

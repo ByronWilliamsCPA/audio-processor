@@ -31,7 +31,6 @@ from fastapi import (
 from fastapi.responses import FileResponse
 
 from audio_processor.api.errors import CodedHTTPError, RequestErrorCode
-from audio_processor.api.lost_jobs import fail_if_lost
 from audio_processor.api.models import (
     ErrorResponse,
     JobResultsResponse,
@@ -54,6 +53,7 @@ from audio_processor.core.models import (
     JobStatusResponse,
     ProcessAudioResponse,
 )
+from audio_processor.jobs.lost_jobs import fail_if_lost
 from audio_processor.jobs.queue import enqueue_task
 from audio_processor.services.audio_converter import (
     SUPPORTED_SUFFIXES,
