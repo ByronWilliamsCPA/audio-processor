@@ -32,6 +32,8 @@ The [ADR index](../planning/adr/README.md) lists every record and its status. Th
   paid response first, and never pay twice by accident.
 - [ADR-009](../planning/adr/adr-009-turn-ordered-dom-and-transcript-metadata.md):
   the files handed to Unify.
+- [ADR-012](../planning/adr/adr-012-pipeline-connection-command-line-and-cross-check.md):
+  pipeline ids, callbacks, the command line and the cross-check.
 
 ADR-001 and ADR-002 are superseded and kept as history.
 
@@ -55,8 +57,9 @@ The audio processor is a pipeline service. By design it:
 4. Writes the transcript files and a Docling document for the rest of the
    pipeline (ADR-009).
 
-Not all of this works yet. See the status table in
-[PROJECT-PLAN.md](../planning/PROJECT-PLAN.md).
+These steps have run with stand-ins for the vendors, not with a real vendor. The
+[Level 1 page](diagrams/level-1/index.md) shows the components and what has been
+seen working, and [PROJECT-PLAN.md](../planning/PROJECT-PLAN.md) tracks the work.
 
 For detailed component specifications, see
 [`docs/planning/tech-spec.md`](../planning/tech-spec.md).

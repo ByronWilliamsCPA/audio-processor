@@ -26,9 +26,10 @@ SPDX-License-Identifier: CC-BY-4.0
 Audio Processor turns a recording of a meeting or call into a transcript that the rest of the document pipeline can
 search. It sends the audio to an outside speech-to-text service, then writes the result in several formats.
 
-**It has never produced a real transcript.** The call to the speech-to-text vendor uses a function that does not exist,
-and the tests replaced that function with a fake. The review explains how this went unseen. This plan fixes that first,
-then makes the service reliable, then connects it to the pipeline.
+**There is no record of it producing a real transcript.** When this plan was written, the call to the speech-to-text
+vendor used a function that did not exist, and the tests replaced that function with a fake. The review explains how this
+went unseen. The call has since been rewritten and runs against a local stand-in for the vendor, but no call to a real
+vendor by this service is on record, so goal 1 is not yet met.
 
 ## Goals
 
@@ -79,8 +80,8 @@ when" is true on `main`.
 | [WP4](#wp4-transcript-outputs) | Readable and usable transcript files | Done |
 | [WP5](#wp5-job-reliability-and-storage) | Jobs that finish, fail clearly and are billed once | Done |
 | [WP6](#wp6-deployable-image-compose-and-end-to-end-test) | An image and stack that start, and a test that proves it | Done |
-| [WP7](#wp7-pipeline-connection-command-line-and-cross-check) | Pipeline ids, callbacks, command line, cross-check | Built, awaiting merge ([ADR-012](./adr/adr-012-pipeline-connection-command-line-and-cross-check.md)) |
-| [WP8](#wp8-documentation-truth-pass) | Guides that match the code | Not finished |
+| [WP7](#wp7-pipeline-connection-command-line-and-cross-check) | Pipeline ids, callbacks, command line, cross-check | Awaiting merge; run with stand-ins only ([ADR-012](./adr/adr-012-pipeline-connection-command-line-and-cross-check.md)) |
+| [WP8](#wp8-documentation-truth-pass) | Guides that match the code | Pages updated, awaiting merge; issues not yet closed |
 
 WP2, WP3 and WP4 can be built side by side. WP5 joins them together. WP6 and WP7 need WP5. WP8 comes last.
 
