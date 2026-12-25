@@ -15,9 +15,9 @@ import math
 import re
 import unicodedata
 from dataclasses import dataclass
-from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, NamedTuple
 
+from audio_processor.core.artifact_store import ARTIFACT_CONTENT_TYPES
 from audio_processor.core.exceptions import (
     AudioProcessorError,
     ErrorCode,
@@ -41,7 +41,7 @@ from audio_processor.services.turns import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Sequence
 
     from audio_processor.core.models import ArtifactContext, TranscriptionResult
     from audio_processor.services.turns import Piece, SpeakerLabels, Turn
@@ -70,22 +70,6 @@ _SENTENCE_ENDS: Final = (".", "?", "!")
 _TIMING_ARROW: Final = re.compile(r"-{2,}>")
 # A cue at least this long closes at the end of a sentence.
 _SENTENCE_BREAK_CHARS: Final = CUE_MAX_CHARS // 2
-
-_TEXT: Final = "text/plain; charset=utf-8"
-_JSON: Final = "application/json"
-ARTIFACT_CONTENT_TYPES: Final[Mapping[str, str]] = MappingProxyType(
-    {
-        "transcript.txt": _TEXT,
-        "transcript_simple.txt": _TEXT,
-        "transcript.srt": "application/x-subrip; charset=utf-8",
-        "transcript.vtt": "text/vtt; charset=utf-8",
-        "transcript.html": "text/html; charset=utf-8",
-        "docling_dom.json": _JSON,
-        "review.json": _JSON,
-        "TranscriptMetadata.json": _JSON,
-    }
-)
-
 
 # =============================================================================
 # Plain text

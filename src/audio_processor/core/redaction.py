@@ -22,13 +22,13 @@ _PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
 )
 
 
-def redact(text: str, *secrets: str | SecretStr | None, limit: int = 300) -> str:
+def redact(text: str, *secrets: str | SecretStr | None, limit: int | None = 300) -> str:
     """Remove known secrets and credential-shaped values, then truncate.
 
     Args:
         text (str): Text that may be logged, stored or returned to a caller.
         *secrets (str | SecretStr | None): Exact values that must not appear.
-        limit (int): Longest result to return.
+        limit (int | None): Longest result to return, or None to keep it all.
 
     Returns:
         str: Safe text no longer than ``limit`` characters.
@@ -39,6 +39,6 @@ def redact(text: str, *secrets: str | SecretStr | None, limit: int = 300) -> str
             text = text.replace(value, REDACTED)
     for pattern in _PATTERNS:
         text = pattern.sub(rf"\1\2{REDACTED}", text)
-    if len(text) > limit:
+    if limit is not None and len(text) > limit:
         text = f"{text[: max(limit - 3, 0)]}..."
     return text

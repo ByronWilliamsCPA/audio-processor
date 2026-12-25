@@ -14,14 +14,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import tempfile
-from contextlib import suppress
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Final, cast
 
 from audio_processor.asr.base import RawTranscription, RequestParams
+from audio_processor.core.files import sync_directory as _sync_directory
+from audio_processor.core.files import write_atomic as _write_atomic
 
 _SIDECAR_VERSION: Final = 1
 _NAME_DIGEST_CHARS: Final = 16
@@ -312,39 +312,3 @@ class RawStore:
             Path: Marker file.
         """
         return self._directory / f"{provider}.call-started.json"
-
-
-def _write_atomic(path: Path, data: bytes) -> None:
-    """Write a file so that it is either complete or absent.
-
-    Args:
-        path (Path): Destination.
-        data (bytes): Content.
-    """
-    descriptor, temporary_name = tempfile.mkstemp(
-        dir=path.parent, prefix=".tmp-", suffix=".part"
-    )
-    temporary = Path(temporary_name)
-    try:
-        with os.fdopen(descriptor, "wb") as handle:
-            _ = handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        _ = temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
-    _sync_directory(path.parent)
-
-
-def _sync_directory(directory: Path) -> None:
-    """Flush a directory entry to disk, where the platform allows it.
-
-    Args:
-        directory (Path): Folder whose entries changed.
-    """
-    with suppress(OSError):
-        descriptor = os.open(directory, os.O_RDONLY)
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)

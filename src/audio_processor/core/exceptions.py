@@ -546,6 +546,33 @@ class TranscriptionError(ExternalServiceError):
         self.transient = transient
 
 
+class JobTimeoutError(AudioProcessorError):
+    """A job used up its processing time budget.
+
+    Raised inside the job, before the queue's own limit, so that the job can be
+    recorded as failed. It is never retried: a re-run would repeat the same
+    work against the same budget.
+
+    Args:
+        message (str): What ran out of time.
+        details (ErrorDetails | None): Additional context.
+        error_code (str | None): Machine-readable error code.
+    """
+
+    def __init__(
+        self,
+        message: str = "The job did not finish within its time limit",
+        *,
+        details: ErrorDetails | None = None,
+        error_code: str | None = None,
+    ) -> None:
+        super().__init__(
+            message,
+            details=details,
+            error_code=error_code or ErrorCode.INTERNAL_ERROR,
+        )
+
+
 # Export all exceptions
 __all__ = [
     "ERROR_HTTP_STATUS",
@@ -558,6 +585,7 @@ __all__ = [
     "DatabaseError",
     "ErrorCode",
     "ExternalServiceError",
+    "JobTimeoutError",
     "ProjectBaseError",
     "ResourceNotFoundError",
     "TranscriptionError",
