@@ -1,0 +1,39 @@
+# Adds a fake speech-to-text vendor to either stack and points the API and the
+# worker at it, so that a job can finish without a real vendor or key. For tests
+# only; scripts/compose_e2e.py layers it over a compose file:
+#
+#   docker compose -f docker-compose.yml -f tests/e2e/compose.fake-vendor.yml ...
+#
+# Paths are relative to the folder of the first compose file.
+
+x-use-fake-vendor: &use-fake-vendor
+  environment:
+    DEEPGRAM_BASE_URL: http://fake-vendor:9000
+    ELEVENLABS_BASE_URL: http://fake-vendor:9000
+    # A proxy configured for containers must not take these calls.
+    NO_PROXY: fake-vendor,redis,localhost,127.0.0.1
+  depends_on:
+    fake-vendor:
+      condition: service_healthy
+
+services:
+  app: *use-fake-vendor
+  worker: *use-fake-vendor
+
+  fake-vendor:
+    image: audio_processor:${VERSION:-latest}
+    command: ["python", "-m", "tests.e2e.fake_vendor_server"]
+    working_dir: /e2e
+    environment:
+      PYTHONPATH: /e2e
+    volumes:
+      - ./tests:/e2e/tests:ro
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import socket; socket.create_connection(('127.0.0.1', 9000), 2)"
+      interval: 2s
+      timeout: 5s
+      retries: 30
