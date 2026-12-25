@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- fix(security): uploaded playlists (HLS, ffconcat), even when named like a media file, could make FFmpeg read other
+  audio or video files on the server and pass their audio on to transcription. FFmpeg and ffprobe are now limited to
+  local files and a fixed list of container formats. No CVE or advisory ID has been assigned
 - fix(security): resolve CVE-2026-126190 (soupsieve) and CVE-2026-126347 (tornado) by removing the unused `jupyter`
   and `ipykernel` development dependencies that pulled them in
 - fix(security): resolve CVE-2026-144333, CVE-2026-144334, CVE-2026-144335, CVE-2026-144336, CVE-2026-144338,
@@ -21,8 +24,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ImageMath` code is unreachable here; documented in `docs/known-vulnerabilities.md` with a reassess-by of
   2027-02-23. The seven earlier OSV suppressions for `py` and `torch` are removed because none still applied
 
+### Changed
+
+- Audio is prepared as 16 kHz mono FLAC that keeps the source timeline
+- Only AAC, ASF/WMA, AVI, FLAC, Matroska/WebM, MOV/MP4/M4A, MP3, Ogg/Opus and WAV input is accepted
+- Silent recordings fail the job and are never sent to the transcription vendor
+- Silence and clipping are measured differently: silence is judged against typical loud frames rather than the single
+  peak, and clipped audio is rated fair at best
+
+### Fixed
+
+- Audio tracks that start late, have gaps or change format part way through no longer shift timestamps
+- WebM recordings with no stated duration are accepted
+- Unreadable uploads return HTTP 400 instead of 500, without server paths or FFmpeg output
+- Cover art no longer makes an audio file count as video
+- Quality assessment no longer needs gigabytes of memory for long recordings
+- Converted audio is deleted when a later step fails
+- `/results` returns the quality report instead of null
+
 ### Removed
 
+- build(deps): remove librosa and the packages only it needed, including numba, scipy and scikit-learn
 - refactor: remove the VAD processor, audio conditioner and Redis cache helpers, which nothing called, together with the
   `ml` and `caching` extras and the `silero-vad`, `pydub`, `ffmpeg-python`, `scipy` and `rq` dependencies. The
   `VAD_*` and `AUDIO_TARGET_RMS_DB` settings are gone and are ignored if still set
