@@ -117,8 +117,6 @@ dev = [
     "ruamel-yaml>=0.18.0",
     # Development Tools
     "interrogate>=1.7.0",
-    "jupyter>=1.0.0",
-    "ipykernel>=6.25.0",
     "nox>=2024.10.16",  # Fixed: was 2025 (typo)
     "nox-uv>=0.6.3",    # Fixed: max available version is 0.6.3, not 1.0.0
     "mutmut>=3.3.1",
@@ -638,24 +636,11 @@ dict_synonyms = "Struct, NamedStruct"
 # Reference: https://pypi.org/project/pip-audit/
 [tool.pip-audit]
 ignore-vuln = [
-    # PYSEC-2022-42969: ReDoS in py.path.svnwc (transitive of `interrogate`).
-    # The `py` package is deprecated upstream with no fix. The vulnerable
-    # code path (`py.path.svnwc` SVN parser) is not imported anywhere in
-    # this codebase. Documented in docs/known-vulnerabilities.md with
-    # reassess-by 2026-07-16.
-    "PYSEC-2022-42969",
-    # PYSEC-2026-139 / CVE-2026-4538: local-only (AV:L) vulnerability in torch 2.9.1.
-    # No patched version available upstream. torch enters via [ml] (direct) and [audio]
-    # (transitive via silero-vad); neither extra is installed in the production container
-    # (Dockerfile: uv sync --frozen --no-dev, no --extra flags). Documented in
-    # docs/known-vulnerabilities.md with reassess-by 2026-07-26.
-    "PYSEC-2026-139",
-    # CVE-2025-3000 (aliases GHSA-rrmf-rvhw-rf47, PYSEC-2025-194): local-only (CVSS 4.0
-    # AV:L/PR:L, low impact) vulnerability in torch with no patched release. Same
-    # exposure analysis as PYSEC-2026-139: torch is only reachable via the [ml]/[audio]
-    # extras, which the production container never installs. Documented in
-    # docs/known-vulnerabilities.md with reassess-by 2026-08-31.
-    "CVE-2025-3000",
+    # CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9): Pillow ImageMath integer division crash.
+    # No patched release exists. Pillow is transitive (docling-core) and nothing here
+    # opens images or calls ImageMath. Documented in docs/known-vulnerabilities.md
+    # with reassess-by 2027-02-23.
+    "CVE-2026-137940",
 ]
 
 # Bandit Security Configuration

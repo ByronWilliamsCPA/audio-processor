@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- fix(security): resolve CVE-2026-126190 (soupsieve) and CVE-2026-126347 (tornado) by removing the unused `jupyter`
+  and `ipykernel` development dependencies that pulled them in, and resolve 30 `filelock` advisories by upgrading to
+  4.7.0
+- fix(security): defer CVE-2026-137940 (`pillow`, GHSA-rr9w-vmjp-9cg9): no patched release exists and the affected
+  `ImageMath` code is unreachable here; documented in `docs/known-vulnerabilities.md` with a reassess-by of
+  2027-02-23. The seven earlier OSV suppressions for `py` and `torch` are removed because none still applied
+
 ### Removed
 
 - ci(security): remove `codeql.yml` and `dependency-review.yml`; GitHub now bills Advanced Security (Code

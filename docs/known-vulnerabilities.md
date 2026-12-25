@@ -17,55 +17,47 @@ tags:
 
 ## Status
 
-One Python-dependency CVE (`py` 1.11.0), two deferred torch CVEs with no
-patched release (PYSEC-2026-139, CVE-2025-3000 — both excluded from the
-production image), and a documented baseline of base-image transitive C
-library CVEs (catalogued in the section "Base-image transitive library
-CVEs" below and suppressed in `.trivyignore`).
+One Python-dependency CVE with no patched release (`pillow` 13.0.0), and a
+documented baseline of base-image transitive C library CVEs (catalogued in the
+section "Base-image transitive library CVEs" below and suppressed in
+`.trivyignore`).
 
-Last reviewed: 2026-07-02
+The earlier `py` (CVE-2022-42969) and `torch` (PYSEC-2026-139, CVE-2025-3000)
+entries were closed on 2026-12-25: OSV-Scanner reported every one of those
+suppressions as unused against the current lock file.
+
+Last reviewed: 2026-12-25 (Python dependencies only)
 
 ---
 
-## PYSEC-2022-42969: py 1.11.0 (ReDoS in svnwc)
+## CVE-2026-137940: pillow 13.0.0 (ImageMath integer division crash)
 
 | Field | Value |
 | --- | --- |
-| **ID** | PYSEC-2022-42969 |
-| **Package** | `py` == 1.11.0 (transitive, dev only) |
-| **CVE** | CVE-2022-42969 |
-| **GHSA** | GHSA-w596-4wvx-j9j6 |
-| **Aliases** | PYSEC-2022-42969, CVE-2022-42969, GHSA-w596-4wvx-j9j6 (all three suppressed in `osv-scanner.toml`) |
-| **Severity** | High |
-| **CVSS Score** | 7.5 (CVSS 3.1 AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H) |
-| **Patched version** | None. The `py` library is deprecated and no longer maintained; affected `svnwc` module will not be fixed. |
+| **ID** | CVE-2026-137940 |
+| **Package** | `pillow` == 13.0.0 (transitive, via `docling-core`) |
+| **CVE** | CVE-2026-137940 |
+| **GHSA** | GHSA-rr9w-vmjp-9cg9 |
+| **Patched version** | None. The advisory lists 13.0.0, the latest release, as the last affected version. |
 | **Status** | Deferred (compensating control in place) |
-| **Discovered** | 2026-05-17 (during compliance audit PR #28) |
-| **Reassess-by** | 2026-07-16 (60-day cap) |
+| **Discovered** | 2026-12-25 (required CI checks on `main`) |
+| **Reassess-by** | 2027-02-23 (60-day cap) |
+| **Suppressed in** | `osv-scanner.toml` (with `ignoreUntil`), `pyproject.toml` `[tool.pip-audit]` |
 
-**Exploitation scenario**: The vulnerable code is in `py.path.svnwc.InfoSvnWCCommand`,
-a parser for Subversion working-copy metadata. To exploit the ReDoS, an attacker
-must control the input to `py.path.svnwc`'s SVN info parsing routine. This
-project does not use Subversion, does not import `py.path.svnwc`, and does not
-parse untrusted SVN output. The vulnerable code path is unreachable.
+**Exploitation scenario**: An application opens a crafted TIFF as a signed
+32-bit image and then runs an `ImageMath` divide or modulo with a `-1` operand.
+The process crashes with a hardware exception. The impact is denial of service.
 
-**Why deferred**: The `py` package is a transitive dependency pulled in by dev
-tooling (mutation testing and related plugins). It is not in the runtime
-dependency tree of the published `audio-processor` package; users installing
-`pip install audio-processor` never see it. Upstream `py` is unmaintained and
-will not receive a fix. Removing the transitive requires waiting for the
-dependent dev tools to drop their `py` dependency or replacing them.
+**Why deferred**: There is no fixed release to upgrade to, and `pillow` is a
+required dependency of `docling-core`, which builds this service's output document.
 
-**Compensating control**: (1) `py.path.svnwc` is not imported anywhere in this
-codebase (verified by `grep -r "svnwc\|py\.path" src/ tests/`). (2) The
-vulnerable code path requires SVN integration which this project does not have.
-(3) The `py` package is excluded from production wheels (it only appears in
-the `dev` extra).
+**Compensating control**: This service accepts audio and video only. It never
+opens an image and never calls `PIL.ImageMath`. In the locked environment the
+name `ImageMath` appears in no installed package other than `pillow` itself.
 
-**Planned resolution**: Re-audit at next quarterly dependency review
-(2026-07-16). If a transitive source has dropped `py` by then, refresh the
-lockfile and remove this entry. If not, request the upstream tool to migrate
-away from `py` (raise an issue on the dependent package).
+**Planned resolution**: Upgrade `pillow` as soon as a fixed release is published.
+The `ignoreUntil` date makes the scan fail again on 2027-02-23 if that has not
+happened, so this entry cannot be forgotten.
 
 ---
 
@@ -314,88 +306,10 @@ Non-root container (`appuser`, UID 1000) with no additional capabilities.
 
 ---
 
-## PYSEC-2026-139 / CVE-2026-4538: torch 2.9.1
-
-| Field | Value |
-| --- | --- |
-| **ID** | PYSEC-2026-139 |
-| **Package** | `torch` >= 2.9.0 (direct in `[ml]` extra; transitive via `silero-vad` in `[audio]` extra) |
-| **CVE** | CVE-2026-4538 |
-| **Severity** | High |
-| **CVSS Score** | 7.8 (CVSS:3.1 AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H) |
-| **Patched version** | None (PyTorch PR #176791 open but unmerged; OSV `last_affected`: 2.10.0, no fix). |
-| **Status** | Deferred (compensating control in place) |
-| **Discovered** | 2026-05-27 (OSV scanner failure on PRs #39, #40, #41) |
-| **Reassess-by** | 2026-07-26 (60-day cap) |
-| **Suppressed in** | `osv-scanner.toml`, `[tool.pip-audit] ignore-vuln` in `pyproject.toml` |
-
-**Exploitation scenario**: The vulnerability requires a local attacker with a valid
-user account on the same host to supply crafted input to the torch runtime. The
-attack vector is local (AV:L), meaning remote exploitation is not possible.
-
-**Why deferred**: No patched version exists upstream (PyTorch PR #176791 is open but
-unmerged). `torch` enters the dependency graph via two paths: directly in the `[ml]`
-extra, and transitively through `silero-vad` in the `[audio]` extra. The production
-Docker image runs `uv sync --frozen --no-dev` with no `--extra` flags, installing only
-the base dependencies; neither extra is present at runtime. No patched release exists
-at time of writing.
-
-**Compensating control**: (1) `torch` is absent from the production container image
-because the Dockerfile uses `uv sync --frozen --no-dev` with no extra flags; no optional
-extras are installed. (2) The attack vector is local-only (AV:L); the service runs in a
-containerised, non-root environment with no local user accounts accessible to external
-parties.
-
-**Planned resolution**: Reassess 2026-07-26. Check PyTorch PR #176791 and the OSV
-advisory for a patched release. If a fix ships before the reassessment date, upgrade
-the `torch>=` constraint in `pyproject.toml`, regenerate `uv.lock`, and remove this
-entry and its `osv-scanner.toml` suppression.
-
----
-
-## CVE-2025-3000: torch 2.12.0
-
-| Field | Value |
-| --- | --- |
-| **ID** | CVE-2025-3000 |
-| **Package** | `torch` >= 2.9.0 (direct in `[ml]` extra; transitive via `silero-vad` in `[audio]` extra) |
-| **CVE** | CVE-2025-3000 |
-| **GHSA** | GHSA-rrmf-rvhw-rf47 |
-| **Aliases** | CVE-2025-3000, GHSA-rrmf-rvhw-rf47, PYSEC-2025-194 (all three suppressed in `osv-scanner.toml`) |
-| **Severity** | Low-Medium (local-only) |
-| **CVSS Score** | CVSS:4.0 AV:L/AC:L/AT:N/PR:L/UI:N/VC:L/VI:L/VA:L (per OSV) |
-| **Patched version** | None. OSV records `last_affected` only (no fixed release identified); published 2025-03-31. |
-| **Status** | Deferred (compensating control in place) |
-| **Discovered** | 2026-07-02 (pip-audit and OSV scanner failures on PR #75) |
-| **Reassess-by** | 2026-08-31 (60-day cap) |
-| **Suppressed in** | `osv-scanner.toml`, `[tool.pip-audit] ignore-vuln` in `pyproject.toml` |
-
-**Exploitation scenario**: The vulnerability requires a local attacker with a valid
-user account (AV:L, PR:L) on the same host as the torch runtime, with low
-confidentiality/integrity/availability impact. Remote exploitation is not possible.
-
-**Why deferred**: No patched release exists upstream. As with PYSEC-2026-139, `torch`
-enters the dependency graph only via the `[ml]` extra (direct) and the `[audio]` extra
-(transitive through `silero-vad`). The production Docker image runs
-`uv sync --frozen --no-dev` with no `--extra` flags, so torch is not installed at
-runtime.
-
-**Compensating control**: Identical to PYSEC-2026-139: (1) torch is absent from the
-production container image; (2) the attack vector is local-only, and the service runs
-in a containerised, non-root environment with no local user accounts accessible to
-external parties.
-
-**Planned resolution**: Reassess 2026-08-31 (fold into the 2026-07-26 PYSEC-2026-139
-reassessment). Check the OSV advisory for a fixed release; if one ships, upgrade the
-`torch>=` constraint, regenerate `uv.lock`, and remove this entry plus the
-`osv-scanner.toml` and `pyproject.toml` suppressions.
-
----
-
-## Base-image baseline refresh — 2026-07-02 (Trivy scan on PR #75)
+## Base-image baseline refresh: 2026-07-02 (Trivy scan on PR #75)
 
 Trivy reported 22 findings (21 HIGH, 1 CRITICAL) against the container image,
-all with Debian status `affected` and **no fixed version available** — nothing
+all with Debian status `affected` and **no fixed version available**, so there is nothing
 to upgrade to. Thirteen unique CVEs were added to `.trivyignore` with per-family
 justifications inline in that file. Shared metadata:
 
@@ -408,7 +322,7 @@ Family summary:
 
 | Family | CVEs | Risk | Basis |
 | --- | --- | --- | --- |
-| ffmpeg stack | CVE-2026-58049 | **MEDIUM — request-path exposure** | ffmpeg processes user uploads; RASC is an obscure codec, subprocess is non-root/short-lived, ADR-003 adds hard timeouts. Consider a demuxer allowlist at reassess time. |
+| ffmpeg stack | CVE-2026-58049 | **MEDIUM: request-path exposure** | ffmpeg processes user uploads; RASC is an obscure codec, subprocess is non-root/short-lived, ADR-003 adds hard timeouts. Consider a demuxer allowlist at reassess time. |
 | glib | CVE-2026-58016 (CRITICAL), CVE-2026-58014, CVE-2026-58015 | Negligible | D-Bus/keyfile code paths; headless container runs no D-Bus, parses no keyfiles. |
 | libaom (AV1) | CVE-2026-56208..56211 | Low | All encoder-side; service never encodes AV1. |
 | acl/attr | CVE-2026-54369, CVE-2026-54371 | Low | Local priv-esc class; single non-root user, no untrusted local users. |
