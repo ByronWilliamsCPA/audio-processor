@@ -11,6 +11,7 @@ from __future__ import annotations
 import html
 import json
 import math
+import re
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
@@ -62,6 +63,9 @@ CUE_MIN_SECONDS: Final = 0.8
 # A silence this long inside a turn starts a new cue.
 _CUE_BREAK_SILENCE: Final = 2.0
 _SENTENCE_ENDS: Final = (".", "?", "!")
+# Any run of hyphens before ">", because replacing only "-->" in "--->" would
+# leave another "-->" behind.
+_TIMING_ARROW: Final = re.compile(r"-{2,}>")
 # A cue at least this long closes at the end of a sentence.
 _SENTENCE_BREAK_CHARS: Final = CUE_MAX_CHARS // 2
 
@@ -329,7 +333,7 @@ def _cue_lines(cue: Cue) -> list[str]:
     Returns:
         list[str]: Its lines.
     """
-    return [line.replace("-->", "->") for line in cue.lines]
+    return [_TIMING_ARROW.sub("->", line) for line in cue.lines]
 
 
 def _srt(cues: Sequence[Cue]) -> str:
@@ -364,12 +368,12 @@ def _vtt(cues: Sequence[Cue], provenance: str) -> str:
     Returns:
         str: The file, with the draft notice as a note and as the first cue.
     """
-    note = clean_text(provenance).replace("-->", "->")
+    note = _TIMING_ARROW.sub("->", clean_text(provenance))
     blocks = ["WEBVTT", f"NOTE\n{DRAFT_NOTICE}\n{note}"]
     for number, cue in enumerate([_notice_cue(cues), *cues], 1):
         # #CRITICAL: security: a player parses cue text as markup, so vendor
-        # words are escaped. "-->" is replaced first, because docling's WebVTT
-        # parser rejects it even when it is escaped.
+        # words are escaped. Arrows are shortened first, because docling's WebVTT
+        # parser rejects "-->" even when it is escaped.
         # #VERIFY: tests parse the file with docling and compare the cue text.
         text = "\n".join(html.escape(line, quote=False) for line in _cue_lines(cue))
         if cue.speaker:

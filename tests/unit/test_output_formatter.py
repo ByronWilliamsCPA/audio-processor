@@ -330,3 +330,17 @@ def test_utterances_without_word_timings_still_render_everything():
     assert '"number_differs"' in artifacts["review.json"]
     assert '"contains_name"' not in artifacts["review.json"]
     assert '"speech_ratio": 0.0556' in artifacts["TranscriptMetadata.json"]
+
+
+@pytest.mark.security
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+@pytest.mark.parametrize("arrow", ["-->", "--->", "----->"])
+def test_no_arrow_of_any_length_leaves_a_timing_mark_in_a_cue(arrow):
+    result = make_result(make_utterance(1, f"go {arrow} there", 0.0, 3.0))
+
+    artifacts = render_artifacts(result, make_context())
+
+    cues = srt_cues(artifacts["transcript.srt"])
+    assert cues[1][2] == ["Speaker 1: go -> there"]
+    # docling drops a cue whose text holds "-->", escaped or not.
+    assert vtt_texts(artifacts["transcript.vtt"])[1:] == ["Speaker 1: go -> there"]
