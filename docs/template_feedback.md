@@ -911,6 +911,27 @@ docstring as `--help`. `audio_processor hello --help` tells a user about `ctx (c
 
 ---
 
+### The front matter hook checks every document, not the ones being committed
+
+- **Priority**: Medium
+- **Category**: Tooling
+- **Discovered**: 2026-12-25
+
+**Issue**: The `validate-front-matter` hook runs `validate_front_matter.py docs` with `pass_filenames: false`, so one old
+document with a bad tag or a repeated H1 fails the hook for every later change to any file under `docs/`.
+
+**Context**: Committing a new ADR failed the hook on twelve documents that the change did not touch.
+
+**Suggested Fix**: Pass the changed file names to the script and let it accept files as well as a directory. Ship the
+template's own documents passing it, and add the tags its pages use (such as `pipeline`) to the allowed list.
+
+**Affected Files**:
+
+- `{{cookiecutter.project_slug}}/.pre-commit-config.yaml`
+- `{{cookiecutter.project_slug}}/tools/validate_front_matter.py`
+
+---
+
 ## Submitting Feedback
 
 Once you've collected feedback, you can:
