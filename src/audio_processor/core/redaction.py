@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 import re
-from typing import Final
+from typing import TYPE_CHECKING, Final
+from urllib.parse import urlsplit
 
 from pydantic import SecretStr
 
+if TYPE_CHECKING:
+    from audio_processor.core.config import Settings
+
 REDACTED: Final = "[REDACTED]"
+
+# A shorter value would be cut out of ordinary words.
+_MIN_SECRET_CHARS: Final = 4
 
 _PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
     # Authorization schemes: "Token abc123", "Bearer abc123", "Basic abc123"
@@ -42,3 +49,19 @@ def redact(text: str, *secrets: str | SecretStr | None, limit: int | None = 300)
     if limit is not None and len(text) > limit:
         text = f"{text[: max(limit - 3, 0)]}..."
     return text
+
+
+def configured_secrets(settings: Settings) -> list[str]:
+    """List the credential values this process has been given.
+
+    Args:
+        settings (Settings): Application settings.
+
+    Returns:
+        list[str]: Vendor API keys, accepted API keys and the Redis password.
+    """
+    keys = (settings.deepgram_api_key, settings.elevenlabs_api_key)
+    values = [key.get_secret_value() for key in keys if key is not None]
+    values += settings.api_key_set
+    values.append(urlsplit(settings.redis_url).password or "")
+    return [value for value in values if len(value) >= _MIN_SECRET_CHARS]

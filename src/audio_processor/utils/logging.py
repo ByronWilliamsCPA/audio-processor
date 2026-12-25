@@ -16,12 +16,15 @@ configuration.
 
 import logging
 import sys
-from typing import TYPE_CHECKING, cast
+import traceback
+from typing import TYPE_CHECKING, Final, cast
 
 import structlog
 from rich.console import Console
 from rich.logging import RichHandler
 from structlog.stdlib import BoundLogger
+
+from audio_processor.core.redaction import configured_secrets, redact
 
 if TYPE_CHECKING:
     from structlog.types import EventDict, Processor
@@ -33,6 +36,74 @@ else:
 
 # Global console for rich output (stderr for proper output separation)
 console = Console(stderr=True)
+
+# Marks the handler and record factory this module installed.
+_OURS: Final = "audio_processor_logging"
+# These log one line per request, with the query string. The query string of a
+# transcription request holds the key terms, which may be people's names.
+_QUIET_LOGGERS: Final = ("httpx", "httpcore")
+
+
+def _clean(text: str) -> str:
+    """Remove every configured secret and credential-shaped value.
+
+    Args:
+        text (str): Text about to be logged.
+
+    Returns:
+        str: The text, unshortened.
+    """
+    from audio_processor.core.config import settings  # noqa: PLC0415
+
+    return redact(text, *configured_secrets(settings), limit=None)
+
+
+def _redact_record(record: logging.LogRecord) -> None:
+    """Remove secrets from one log record, keeping its shape where possible.
+
+    Args:
+        record (logging.LogRecord): The record, changed in place.
+    """
+    try:
+        message = record.getMessage()
+    except (KeyError, TypeError, ValueError):
+        record.msg, record.args = _clean(f"{record.msg} {record.args}"), ()
+    else:
+        if _clean(message) != message:
+            # Some formatters (uvicorn's access log) read the arguments, so
+            # try cleaning those before replacing the whole message.
+            if isinstance(record.args, tuple):
+                record.args = tuple(
+                    _clean(value) if isinstance(value, str) else value
+                    for value in record.args
+                )
+            message = record.getMessage()
+            if _clean(message) != message:
+                record.msg, record.args = _clean(message), ()
+    if record.exc_info and record.exc_info[0] is not None:
+        # Formatters print exc_text when it is set instead of formatting
+        # exc_info again. The plain traceback holds no local variables.
+        text = "".join(traceback.format_exception(*record.exc_info))
+        record.exc_text = _clean(text.rstrip("\n"))
+
+
+def _install_redaction() -> None:
+    """Redact every log record of this process, whoever creates it.
+
+    A record factory is used rather than a filter because it also covers
+    handlers that others add, such as those of uvicorn and ARQ.
+    """
+    previous = logging.getLogRecordFactory()
+    if getattr(previous, _OURS, False):
+        return
+
+    def factory(*args: object, **kwargs: object) -> logging.LogRecord:
+        record = previous(*args, **kwargs)
+        _redact_record(record)
+        return record
+
+    setattr(factory, _OURS, True)
+    logging.setLogRecordFactory(factory)
 
 
 def setup_logging(
@@ -65,24 +136,35 @@ def setup_logging(
     """
     log_level = getattr(logging, level.upper(), logging.INFO)
 
-    # Configure standard Python logging
-    logging.basicConfig(
-        format="%(message)s",
-        level=log_level,
-        handlers=[
-            (
-                RichHandler(
-                    console=console,
-                    rich_tracebacks=True,
-                    show_time=include_timestamp,
-                    show_level=True,
-                    show_path=True,
-                )
-                if not json_logs
-                else logging.StreamHandler(sys.stdout)
-            )
-        ],
+    # #CRITICAL: security: keys must never reach the logs. Rich tracebacks can
+    # print local variables, and messages can quote headers or URLs.
+    # #VERIFY: tests/unit/test_logging_setup.py and the vendor failure test in
+    # tests/integration/test_job_pipeline.py search the output for the key.
+    _install_redaction()
+
+    handler: logging.Handler = (
+        logging.StreamHandler(sys.stdout)
+        if json_logs
+        else RichHandler(
+            console=console,
+            rich_tracebacks=False,
+            show_time=include_timestamp,
+            show_level=True,
+            show_path=True,
+        )
     )
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    setattr(handler, _OURS, True)
+    root = logging.getLogger()
+    # Replace only the handler of an earlier call: others (a test runner's, a
+    # host application's) stay, and see redacted records.
+    for existing in list(root.handlers):
+        if getattr(existing, _OURS, False):
+            root.removeHandler(existing)
+    root.addHandler(handler)
+    root.setLevel(log_level)
+    for name in _QUIET_LOGGERS:
+        logging.getLogger(name).setLevel(logging.WARNING)
 
     # Define a no-op processor for when timestamp is disabled
     def noop_processor(
@@ -122,14 +204,20 @@ def setup_logging(
         # Production: JSON logs for easy parsing and aggregation
         processors.append(structlog.processors.JSONRenderer())
     else:
-        # Development: Rich console output with colors and formatting
-        processors.append(structlog.dev.ConsoleRenderer(colors=True))
+        # Development: console output, in color on a terminal
+        processors.append(
+            structlog.dev.ConsoleRenderer(
+                colors=sys.stderr.isatty(),
+                exception_formatter=structlog.dev.plain_traceback,
+            )
+        )
 
     structlog.configure(
         processors=processors,
         context_class=dict,
         logger_factory=structlog.stdlib.LoggerFactory(),
-        cache_logger_on_first_use=True,
+        # Off, so that a later call takes effect for loggers already used.
+        cache_logger_on_first_use=False,
     )
 
 

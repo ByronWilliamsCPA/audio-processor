@@ -25,13 +25,13 @@ Setup:
 
 from __future__ import annotations
 
-import logging
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from arq.connections import RedisSettings
 
 from audio_processor.core.config import settings
 from audio_processor.jobs.audio_tasks import process_audio_job
+from audio_processor.utils.logging import get_logger
 
 if TYPE_CHECKING:
     from arq.connections import ArqRedis
@@ -39,7 +39,7 @@ if TYPE_CHECKING:
     # ARQ context contains the redis connection, job_id, etc.
     JobContext = dict[str, object]
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 # =============================================================================
@@ -149,5 +149,5 @@ async def enqueue_task(
     if job is None:
         msg = f"Failed to enqueue task: {task_name}"
         raise RuntimeError(msg)
-    logger.info("task_enqueued", task=task_name, job_id=job.job_id)  # type: ignore[call-arg]
+    logger.info("task_enqueued", task=task_name, job_id=job.job_id)
     return job.job_id
