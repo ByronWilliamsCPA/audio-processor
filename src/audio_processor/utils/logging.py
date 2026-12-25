@@ -16,9 +16,11 @@ configuration.
 
 import json
 import logging
+import re
 import sys
 import traceback
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Final, cast, override
 
 import structlog
@@ -46,8 +48,27 @@ _OURS: Final = "audio_processor_logging"
 _QUIET_LOGGERS: Final = ("httpx", "httpcore")
 
 
+def _name_directory(text: str, directory: str, label: str) -> str:
+    """Replace a directory's path with a label, keeping what follows it.
+
+    Args:
+        text (str): Text about to be logged.
+        directory (str): Configured directory.
+        label (str): What to call it.
+
+    Returns:
+        str: The text without the path. A relative or root directory changes
+            nothing, because its text would match ordinary words.
+    """
+    path = Path(directory)
+    if not path.is_absolute() or len(path.parts) < 2:
+        return text
+    # Not "/data/temporary" for "/data/temp".
+    return re.sub(rf"{re.escape(str(path))}(?![\w.-])", label, text)
+
+
 def _clean(text: str) -> str:
-    """Remove every configured secret and credential-shaped value.
+    """Remove secrets and the server's data paths from a log line.
 
     Args:
         text (str): Text about to be logged.
@@ -57,6 +78,16 @@ def _clean(text: str) -> str:
     """
     from audio_processor.core.config import settings  # noqa: PLC0415
 
+    # #CRITICAL: security: FFmpeg output, OS errors and file arguments name job
+    # files by their full path.
+    # #VERIFY: tests/integration/test_job_pipeline.py searches a job's log.
+    directories = (
+        (settings.audio_temp_dir, "[temp]"),
+        (settings.artifact_dir, "[artifacts]"),
+    )
+    # Longest first, in case one holds the other.
+    for directory, label in sorted(directories, key=lambda d: -len(d[0])):
+        text = _name_directory(text, directory, label)
     return redact(text, *configured_secrets(settings), limit=None)
 
 

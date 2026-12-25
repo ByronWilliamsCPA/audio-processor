@@ -68,6 +68,45 @@ def _run(mode: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+_PATHS = """
+import logging
+from audio_processor.utils.logging import get_logger, setup_logging
+
+setup_logging(level="INFO", json_logs=True)
+log = get_logger("audio_processor.example")
+log.info("a_file", file_path="/srv/data/temp/x.input.wav")
+logging.getLogger("third.party").warning("cannot read file:/srv/data/artifacts/j/raw")
+try:
+    open("/srv/data/temp/missing")
+except OSError:
+    log.exception("open_failed")
+log.info("elsewhere", path="/srv/data/temporary/kept")
+"""
+
+
+def test_data_directories_are_named_without_their_path() -> None:
+    result = subprocess.run(  # noqa: S603 - the script above, no arguments
+        [sys.executable, "-c", _PATHS],
+        check=True,
+        capture_output=True,
+        text=True,
+        env={
+            "PATH": "",
+            "AUDIO_TEMP_DIR": "/srv/data/temp/",
+            "ARTIFACT_DIR": "/srv/data/artifacts",
+        },
+    )
+
+    output = result.stdout + result.stderr
+    assert "[temp]/x.input.wav" in output
+    assert "file:[artifacts]/j/raw" in output
+    assert "[temp]/missing" in output
+    assert "/srv/data/temp/" not in output
+    assert "/srv/data/artifacts" not in output
+    # Another folder whose name only starts the same way is left alone.
+    assert "/srv/data/temporary/kept" in output
+
+
 def test_json_logs_hold_only_json() -> None:
     lines = [json.loads(line) for line in _run("json").stdout.splitlines()]
 

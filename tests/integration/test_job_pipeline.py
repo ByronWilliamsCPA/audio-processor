@@ -263,6 +263,32 @@ async def test_failures_reach_the_client_with_a_code_and_no_secrets(
     assert list(job_env.temp.iterdir()) == []
 
 
+async def test_no_data_path_reaches_the_log(
+    job_env: JobEnv,
+    speech: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(settings, "log_level", "DEBUG")
+    caplog.set_level(logging.DEBUG)
+
+    async with api_client() as client:
+        # FFmpeg names the file it could not read in what it prints.
+        refused = await client.post(
+            "/api/v1/process", files={"file": ("bad.mp3", b"not audio" * 100)}
+        )
+        _ = await submit(client, speech)
+        await job_env.run_worker()
+
+    printed = caplog.text + "".join(capfd.readouterr())
+    assert refused.status_code == 400
+    assert "media_tool_failed" in printed
+    assert "job_completed" in printed
+    assert str(job_env.temp) not in printed
+    assert str(job_env.artifacts) not in printed
+
+
 async def test_an_unreachable_vendor_prints_no_key(
     job_env: JobEnv,
     speech: Path,
