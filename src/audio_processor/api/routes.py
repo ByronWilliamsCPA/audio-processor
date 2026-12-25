@@ -9,7 +9,6 @@ This module defines the REST API endpoints for:
 
 from __future__ import annotations
 
-import re
 import uuid
 from datetime import UTC, datetime
 from functools import partial
@@ -37,6 +36,7 @@ from audio_processor.api.models import (
     ProcessingTimes,
 )
 from audio_processor.api.security import rate_limit, require_api_key
+from audio_processor.asr.base import LANGUAGE_PATTERN
 from audio_processor.asr.factory import PROVIDER_NAMES
 from audio_processor.asr.keyterms import parse_keyterms
 from audio_processor.core.artifact_store import ARTIFACT_CONTENT_TYPES, ArtifactStore
@@ -88,9 +88,6 @@ router = APIRouter(
 # ARQ worker share job state. The in-memory store is used for development and
 # tests, and is the single source of truth when no store is attached.
 _default_store = InMemoryJobStore()
-
-# A language code with optional subtags, or the vendors' "multi".
-_LANGUAGE: Final = re.compile(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*|multi")
 
 # The key of each output file in the results body.
 ARTIFACT_KEYS: Final[Mapping[str, str]] = MappingProxyType(
@@ -307,7 +304,7 @@ def _resolve_options(
         CodedHTTPError: 422 for an unknown vendor or a malformed language.
     """
     chosen_language = (language or "").strip() or settings.asr_language
-    if not _LANGUAGE.fullmatch(chosen_language):
+    if not LANGUAGE_PATTERN.fullmatch(chosen_language):
         raise CodedHTTPError(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             "language must be a code such as en or pt-BR, or multi",

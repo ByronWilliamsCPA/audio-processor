@@ -236,6 +236,19 @@ def require_second_vendor(primary: str | None, raw_dir: Path) -> None:
             return
     except DamagedResponseError:
         return  # Something was paid for; the transcription stage reports it.
+    require_second_key(primary)
+
+
+def require_second_key(primary: str | None) -> None:
+    """Refuse a cross-check whose second vendor has no usable key.
+
+    Args:
+        primary (str | None): The job's vendor; None means the configured one.
+
+    Raises:
+        TranscriptionError: With ``ASR_NOT_CONFIGURED`` if the key is missing
+            or unusable.
+    """
     vendor = second_vendor(primary)
     try:
         _ = create_provider(settings, vendor)
