@@ -459,20 +459,57 @@ class Piece:
         end (float): End in seconds.
         word_index (int | None): Position in ``utterance.words``, or None when
             the time was estimated.
+        joined (bool): Written without a space after the token before it, as
+            Japanese, Chinese and Thai words are.
     """
 
     text: str
     start: float
     end: float
     word_index: int | None = None
+    joined: bool = False
+
+
+def _located_pieces(text: str, words: Sequence[Word]) -> tuple[Piece, ...] | None:
+    """Find where each word sits in the text, with or without spaces.
+
+    Args:
+        text (str): Text of the utterance.
+        words (Sequence[Word]): Its words in order.
+
+    Returns:
+        tuple[Piece, ...] | None: One piece per word, or None when the words do
+        not spell exactly the text.
+    """
+    pieces: list[Piece] = []
+    used = 0
+    for index, word in enumerate(words):
+        for part in (word.punctuated_word or word.word).split():
+            found = text.find(part, used)
+            if found < 0 or text[used:found].strip():
+                return None
+            pieces.append(
+                Piece(
+                    part,
+                    word.start,
+                    max(word.start, word.end),
+                    index,
+                    joined=bool(pieces) and found == used,
+                )
+            )
+            used = found + len(part)
+    if text[used:].strip():
+        return None
+    return tuple(pieces) or None
 
 
 def utterance_pieces(utterance: Utterance) -> tuple[Piece, ...]:
     """Split an utterance into tokens with times.
 
-    Vendor word times are used when the words account for the text one to one.
-    Otherwise times are spread over the utterance by character count, so that
-    the text is never changed to fit the words.
+    Vendor word times are used when the words spell the text, or account for
+    its space-separated tokens one to one. Otherwise times are spread over the
+    utterance by character count, so that the text is never changed to fit the
+    words.
 
     Args:
         utterance (Utterance): Speech or a non-speech sound.
@@ -481,6 +518,10 @@ def utterance_pieces(utterance: Utterance) -> tuple[Piece, ...]:
         tuple[Piece, ...]: Tokens in text order.
     """
     text = display_text(utterance)
+    if utterance.kind is UtteranceKind.SPEECH:
+        located = _located_pieces(text, utterance.words)
+        if located is not None:
+            return located
     tokens = text.split()
     spoken = [
         (part, index, word)

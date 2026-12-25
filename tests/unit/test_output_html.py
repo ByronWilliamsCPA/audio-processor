@@ -18,7 +18,9 @@ from .output_factories import (
     make_context,
     make_quality,
     make_result,
+    make_unspaced_utterance,
     make_utterance,
+    make_words,
     meeting,
 )
 
@@ -209,3 +211,35 @@ def test_the_draft_words_stay_english_on_a_page_in_another_language():
 
     assert page.all("html") == [{"lang": "fr"}]
     assert page.all("aside")[0]["lang"] == "en"
+
+
+UNSPACED = "これは長い会議の記録です。次の議題に進みます。予算は承認されました。"
+
+
+def paragraph_of(page: str) -> str:
+    """The first transcript paragraph, without tags."""
+    body = page.split('<p id="t0"', 1)[1].split("</p>", 1)[0]
+    return re.sub(r"<[^>]+>", "", body.split('<span dir="auto">', 1)[1])
+
+
+def test_a_doubtful_word_in_unspaced_text_is_marked_where_it_is():
+    utterance = make_unspaced_utterance(UNSPACED, doubtful=6, confidence=1.0)
+
+    page = html_of(make_result(utterance, language="ja"))
+
+    doubtful = utterance.words[6].word
+    assert f"<mark>{doubtful}</mark>" in page
+    text = paragraph_of(page).replace("\n[check]", "")
+    assert text == UNSPACED, "no spaces or breaks are added"
+
+
+def test_a_flagged_word_that_cannot_be_placed_marks_its_utterance():
+    utterance = make_utterance(1, "the new chair", 0.0, 3.0)
+    # The text is not what the words spell, so no word has a place in it.
+    utterance = utterance.model_copy(
+        update={"words": make_words("teh chairr", 0.0, 3.0, confidence=[0.99, 0.2])}
+    )
+
+    page = html_of(make_result(utterance))
+
+    assert "<mark>the new chair</mark>" in page

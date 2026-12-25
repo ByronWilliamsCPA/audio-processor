@@ -75,6 +75,36 @@ def make_utterance(
     )
 
 
+def make_unspaced_utterance(
+    sentence: str,
+    seconds_per_word: float = 0.6,
+    doubtful: int | None = None,
+    confidence: float = 0.97,
+) -> Utterance:
+    """Build speech written without spaces, one word for every two characters."""
+    tokens = [sentence[i : i + 2] for i in range(0, len(sentence), 2)]
+    words = tuple(
+        Word(
+            word=token,
+            punctuated_word=token,
+            start=round(i * seconds_per_word, 3),
+            end=round((i + 1) * seconds_per_word, 3),
+            confidence=0.2 if i == doubtful else confidence,
+            speaker="speaker_0",
+        )
+        for i, token in enumerate(tokens)
+    )
+    return Utterance(
+        id=utterance_id(1),
+        speaker="speaker_0",
+        start=0.0,
+        end=words[-1].end,
+        text="".join(tokens),
+        confidence=0.9,
+        words=words,
+    )
+
+
 def make_result(
     *utterances: Utterance,
     provider: str = "deepgram",

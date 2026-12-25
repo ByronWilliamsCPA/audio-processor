@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import re
 
 import pytest
@@ -22,6 +23,7 @@ from audio_processor.services.transcript_formatter import (
 from .output_factories import (
     make_context,
     make_result,
+    make_unspaced_utterance,
     make_utterance,
     meeting,
 )
@@ -344,3 +346,38 @@ def test_no_arrow_of_any_length_leaves_a_timing_mark_in_a_cue(arrow):
     assert cues[1][2] == ["Speaker 1: go -> there"]
     # docling drops a cue whose text holds "-->", escaped or not.
     assert vtt_texts(artifacts["transcript.vtt"])[1:] == ["Speaker 1: go -> there"]
+
+
+UNSPACED = "これは長い会議の記録です。次の議題に進みます。予算は承認されました。" * 4
+
+
+def test_cues_of_unspaced_text_follow_the_word_times():
+    result = make_result(make_unspaced_utterance(UNSPACED), language="ja")
+
+    srt = render_artifacts(result, make_context())["transcript.srt"]
+
+    spoken = srt_cues(srt)[1:]
+    assert len(spoken) > 3
+    for (start, end, lines), (next_start, _, _) in itertools.pairwise(spoken):
+        assert 0 < end - start <= 7.0
+        assert end <= next_start, "cues of one voice must not stack"
+        assert all(len(line) <= 42 for line in lines)
+    assert spoken[-1][1] == result.utterances[0].end
+    text = "".join(line for _, _, lines in spoken for line in lines)
+    assert text.removeprefix("Speaker 1: ") == UNSPACED, "no spaces are added"
+
+
+@pytest.mark.parametrize("timed", [True, False], ids=["one-word", "no-words"])
+def test_the_parts_of_a_very_long_token_follow_each_other(timed):
+    token = "x" * 840
+    utterance = make_utterance(1, token, 0.0, 40.0)
+    if not timed:
+        utterance = utterance.model_copy(update={"words": ()})
+
+    srt = render_artifacts(make_result(utterance), make_context())["transcript.srt"]
+
+    spoken = srt_cues(srt)[1:]
+    starts = [start for start, _, _ in spoken]
+    assert len(set(starts)) == len(starts) > 5
+    assert starts == sorted(starts)
+    assert starts[-1] > 30

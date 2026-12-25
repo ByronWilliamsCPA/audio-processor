@@ -14,7 +14,7 @@ import math
 import re
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, NamedTuple
 
 from audio_processor.core.exceptions import (
     AudioProcessorError,
@@ -138,65 +138,105 @@ class Cue:
     speaker: str | None
 
 
-def _wrap(words: Sequence[str]) -> tuple[str, ...]:
+class _Token(NamedTuple):
+    """A word, or part of one, to be placed in a cue.
+
+    Attributes:
+        text (str): At most one line of characters.
+        start (float): Start in seconds.
+        end (float): End in seconds.
+        joined (bool): Written without a space after the token before it.
+    """
+
+    text: str
+    start: float
+    end: float
+    joined: bool
+
+
+def _join(words: Sequence[_Token]) -> str:
+    """Put tokens back together as they are written.
+
+    Args:
+        words (Sequence[_Token]): Tokens in order.
+
+    Returns:
+        str: The text.
+    """
+    text = "".join(f"{'' if w.joined else ' '}{w.text}" for w in words)
+    return text.lstrip(" ")
+
+
+def _wrap(words: Sequence[_Token]) -> tuple[str, ...]:
     """Break words into lines of at most ``CUE_MAX_CHARS`` characters.
 
     Args:
-        words (Sequence[str]): Words no longer than a line.
+        words (Sequence[_Token]): Words no longer than a line.
 
     Returns:
         tuple[str, ...]: The lines.
     """
     lines: list[str] = []
     for word in words:
-        if lines and len(lines[-1]) + 1 + len(word) <= CUE_MAX_CHARS:
-            lines[-1] = f"{lines[-1]} {word}"
+        gap = "" if word.joined else " "
+        if lines and len(lines[-1]) + len(gap) + len(word.text) <= CUE_MAX_CHARS:
+            lines[-1] = f"{lines[-1]}{gap}{word.text}"
         else:
-            lines.append(word)
+            lines.append(word.text)
     return tuple(lines)
 
 
-def _split_long(piece: Piece) -> list[tuple[str, float, float]]:
+def _split_long(piece: Piece) -> list[_Token]:
     """Cut a token that is longer than a line, such as a web address.
+
+    Each part gets its share of the token's time, so that the parts are shown
+    one after another and not all at once.
 
     Args:
         piece (Piece): A word and its times.
 
     Returns:
-        list[tuple[str, float, float]]: Parts that each fit a line.
+        list[_Token]: Parts that each fit a line.
     """
+    size = len(piece.text)
+    span = piece.end - piece.start
     return [
-        (piece.text[i : i + CUE_MAX_CHARS], piece.start, piece.end)
-        for i in range(0, len(piece.text), CUE_MAX_CHARS)
+        _Token(
+            piece.text[i : i + CUE_MAX_CHARS],
+            piece.start + span * i / size,
+            piece.start + span * min(i + CUE_MAX_CHARS, size) / size,
+            piece.joined or i > 0,
+        )
+        for i in range(0, size, CUE_MAX_CHARS)
     ]
 
 
 def _breaks_before(
-    words: list[tuple[str, float, float]],
-    following: tuple[str, float, float],
-    prefix: tuple[str, ...],
+    words: list[_Token],
+    following: _Token,
+    prefix: tuple[_Token, ...],
 ) -> bool:
     """Tell whether the next word needs a new cue.
 
     Args:
-        words (list[tuple[str, float, float]]): Words of the current cue.
-        following (tuple[str, float, float]): The next word.
-        prefix (tuple[str, ...]): Speaker label shown in the current cue.
+        words (list[_Token]): Words of the current cue.
+        following (_Token): The next word.
+        prefix (tuple[_Token, ...]): Speaker label shown in the current cue.
 
     Returns:
         bool: True when the cue would be too long, too slow, would span a
         silence, or a sentence has just ended and the cue is not tiny.
     """
-    texts = [*prefix, *(text for text, _, _ in words)]
+    shown = [*prefix, *words]
     sentence_over = (
-        words[-1][0].endswith(_SENTENCE_ENDS)
-        and len(" ".join(texts)) >= _SENTENCE_BREAK_CHARS
+        words[-1].text.endswith(_SENTENCE_ENDS)
+        and len(_join(shown)) >= _SENTENCE_BREAK_CHARS
     )
     return (
         sentence_over
-        or len(_wrap([*texts, following[0]])) > CUE_MAX_LINES
-        or following[2] - words[0][1] > CUE_MAX_SECONDS
-        or following[1] - words[-1][2] > _CUE_BREAK_SILENCE
+        or len(_wrap([*shown, following])) > CUE_MAX_LINES
+        or following.end - words[0].start > CUE_MAX_SECONDS
+        or following.start - words[-1].end > _CUE_BREAK_SILENCE
     )
 
 
@@ -217,19 +257,21 @@ def _turn_cues(turn: Turn, speaker: str | None, *, show_speaker: bool) -> list[C
         for piece in utterance_pieces(utterance)
         for part in _split_long(piece)
     ]
-    prefix: tuple[str, ...] = ()
+    prefix: tuple[_Token, ...] = ()
     if show_speaker and speaker:
-        prefix = (f"{speaker}:"[:CUE_MAX_CHARS],)
+        prefix = (_Token(f"{speaker}:"[:CUE_MAX_CHARS], 0.0, 0.0, joined=False),)
     cues: list[Cue] = []
-    current: list[tuple[str, float, float]] = []
+    current: list[_Token] = []
 
     def close() -> None:
-        start = current[0][1]
-        end = min(max(end for _, _, end in current), start + CUE_MAX_SECONDS)
-        lines = _wrap([*prefix, *(text for text, _, _ in current)])
+        start = current[0].start
+        end = min(max(w.end for w in current), start + CUE_MAX_SECONDS)
+        # The first word of a cue follows the label, if any, after a space.
+        words = [current[0]._replace(joined=False), *current[1:]]
+        lines = _wrap([*prefix, *words])
         # A long label beside a long word can need a third line; drop the label.
         if len(lines) > CUE_MAX_LINES:
-            lines = _wrap([text for text, _, _ in current])
+            lines = _wrap(words)
         cues.append(Cue(start, max(end, start), lines, speaker))
 
     for word in words:

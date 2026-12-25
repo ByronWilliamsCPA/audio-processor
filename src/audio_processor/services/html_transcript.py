@@ -101,8 +101,7 @@ first. Unmarked words have not been checked.</p>
 <time datetime="{{ t.iso }}">{{ t.clock }}</time>
 {% if t.speaker %}<strong>{{ t.speaker }}:</strong>
 {% endif %}<span dir="auto">{% for run in t.runs %}{% if run.check %}<mark>{{ run.text }}</mark>
-<span class="check" lang="en">[check]</span>{% else %}{{ run.text }}{% endif %}
-{% endfor %}</span></p>
+<span class="check" lang="en">[check]</span>{% else %}{{ run.text }}{% endif %}{{ run.gap }}{% endfor %}</span></p>
 {% endfor %}</section>
 {% endfor %}{% if checks %}<section aria-labelledby="checks" lang="en">
 <h2 id="checks">Places to check</h2>
@@ -171,10 +170,15 @@ _REASONS: Final = {
 
 @dataclass(frozen=True, slots=True)
 class _Run:
-    """Consecutive words that are either all marked or all unmarked."""
+    """Consecutive words that are either all marked or all unmarked.
+
+    ``gap`` is written after the run: a line break, which a browser shows as a
+    space, or nothing when the next word is written without one.
+    """
 
     text: str
     check: bool
+    gap: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -248,19 +252,30 @@ def _runs(turn: Turn, marked: frozenset[tuple[str, int | None]]) -> tuple[_Run, 
     Returns:
         tuple[_Run, ...]: Runs in reading order.
     """
-    runs: list[tuple[list[str], bool]] = []
+    flagged = {identifier for identifier, _ in marked}
+    runs: list[_Run] = []
     for utterance in turn.utterances:
-        whole = (utterance.id, None) in marked
-        for piece in utterance_pieces(utterance):
+        pieces = utterance_pieces(utterance)
+        # A flagged word with no place in the text marks its whole utterance,
+        # so that the page never promises a mark it does not show.
+        whole = (utterance.id, None) in marked or (
+            utterance.id in flagged and all(p.word_index is None for p in pieces)
+        )
+        for piece in pieces:
             check = whole or (
                 piece.word_index is not None
                 and (utterance.id, piece.word_index) in marked
             )
-            if runs and runs[-1][1] == check:
-                runs[-1][0].append(piece.text)
+            gap = "" if piece.joined else "\n"
+            if not runs:
+                runs.append(_Run(piece.text, check))
+            elif runs[-1].check == check:
+                text = f"{runs[-1].text}{'' if piece.joined else ' '}{piece.text}"
+                runs[-1] = _Run(text, check)
             else:
-                runs.append(([piece.text], check))
-    return tuple(_Run(" ".join(words), check) for words, check in runs)
+                runs[-1] = _Run(runs[-1].text, runs[-1].check, gap)
+                runs.append(_Run(piece.text, check))
+    return tuple(runs)
 
 
 def _sections(
