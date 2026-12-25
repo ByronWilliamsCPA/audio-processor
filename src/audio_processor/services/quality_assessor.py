@@ -55,16 +55,19 @@ _SNR_LIMITS_DB: Final = (-10.0, 60.0)
 # on how much of the recording is speech.
 #
 # A recording with under about a quarter of a second of sound has no 16 such
-# places: the 16th loudest is then the background itself, within 6 dB of the
+# places: the 16th loudest is then the background itself, within 3 dB of the
 # level that nearly every frame reaches (the 5th percentile of the frames
 # that are not digital silence). The loudest held level is used instead.
+# The margin is that small because quiet speech over noise is only a few dB
+# above the noise: at 6 dB, one thump made such a recording read as silent.
+# Steady white or pink noise and hum stay within 3 dB of themselves.
 _SILENCE_FRAME_SECONDS: Final = 0.025
 _SILENCE_SUSTAIN_FRAMES: Final = 5
 _SILENCE_REFERENCE_RANK: Final = 16
 _SILENCE_BELOW_REFERENCE_DB: Final = 40.0
 _SILENCE_FLOOR_RMS: Final = 1e-4
 _BACKGROUND_PERCENTILE: Final = 5
-_ABOVE_BACKGROUND_DB: Final = 6.0
+_ABOVE_BACKGROUND_DB: Final = 3.0
 
 _RMS_FLOOR_DB: Final = -96.0
 _LOW_LEVEL_PEAK: Final = 0.1

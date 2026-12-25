@@ -134,18 +134,19 @@ class TestSilence:
 
         assert metrics.silence_ratio == pytest.approx(0.4, abs=0.05)
 
+    @pytest.mark.parametrize("noise", [0.002, 0.004], ids=["10dB", "5dB"])
     def test_a_thump_over_noisy_quiet_speech_silences_nothing(
-        self, tmp_path: Path
+        self, tmp_path: Path, noise: float
     ) -> None:
-        # The pauses are only 10 dB below the speech.
-        signal = _speech_like(60, amplitude=0.008, noise=0.002)
+        # The pauses are only 10 dB, or 5 dB, below the speech.
+        signal = _speech_like(60, amplitude=0.008, noise=noise)
         signal[100_000 : 100_000 + RATE // 5] = 0.9
 
         metrics = QualityAssessor().assess(_write(tmp_path / "noisy.wav", signal))
 
         assert metrics.silence_ratio < 0.02
 
-    @pytest.mark.parametrize("background", ["digital_silence", "noise", "hum"])
+    @pytest.mark.parametrize("background", ["digital_silence", "noise", "pink", "hum"])
     @pytest.mark.parametrize("seconds", [0.1, 0.15, 0.2])
     def test_a_very_short_sound_leaves_the_rest_silent(
         self, tmp_path: Path, background: str, seconds: float
@@ -153,6 +154,13 @@ class TestSilence:
         length = 20 * RATE
         if background == "noise":
             signal = np.random.default_rng(3).normal(0.0, 0.00035, length)
+        elif background == "pink":
+            # Room noise is louder low down, so its level wanders more.
+            white = np.fft.rfft(np.random.default_rng(3).normal(0.0, 1.0, length))
+            white[1:] /= np.sqrt(np.arange(1, white.size))
+            white[: 20 * 20] = 0  # Nothing under 20 Hz, as from a microphone.
+            signal = np.fft.irfft(white, length)
+            signal *= 0.0005 / signal.std()
         elif background == "hum":
             signal = _tone(20, 0.0005, hertz=440.0)
         else:
