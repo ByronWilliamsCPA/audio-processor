@@ -306,10 +306,10 @@ Non-root container (`appuser`, UID 1000) with no additional capabilities.
 
 ---
 
-## Base-image baseline refresh — 2026-07-02 (Trivy scan on PR #75)
+## Base-image baseline refresh: 2026-07-02 (Trivy scan on PR #75)
 
 Trivy reported 22 findings (21 HIGH, 1 CRITICAL) against the container image,
-all with Debian status `affected` and **no fixed version available** — nothing
+all with Debian status `affected` and **no fixed version available**, so there is nothing
 to upgrade to. Thirteen unique CVEs were added to `.trivyignore` with per-family
 justifications inline in that file. Shared metadata:
 
@@ -322,7 +322,7 @@ Family summary:
 
 | Family | CVEs | Risk | Basis |
 | --- | --- | --- | --- |
-| ffmpeg stack | CVE-2026-58049 | **MEDIUM — request-path exposure** | ffmpeg processes user uploads; RASC is an obscure codec, subprocess is non-root/short-lived, ADR-003 adds hard timeouts. Consider a demuxer allowlist at reassess time. |
+| ffmpeg stack | CVE-2026-58049 | **MEDIUM: request-path exposure** | ffmpeg processes user uploads; RASC is an obscure codec, subprocess is non-root/short-lived, ADR-003 adds hard timeouts. Consider a demuxer allowlist at reassess time. |
 | glib | CVE-2026-58016 (CRITICAL), CVE-2026-58014, CVE-2026-58015 | Negligible | D-Bus/keyfile code paths; headless container runs no D-Bus, parses no keyfiles. |
 | libaom (AV1) | CVE-2026-56208..56211 | Low | All encoder-side; service never encodes AV1. |
 | acl/attr | CVE-2026-54369, CVE-2026-54371 | Low | Local priv-esc class; single non-root user, no untrusted local users. |
