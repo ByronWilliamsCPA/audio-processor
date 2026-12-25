@@ -81,6 +81,7 @@ class TestQualityAssessorDirectMethods:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("listed_decoders")
 class TestAudioConverterProbeSuccess:
     """Tests for successful ffprobe calls."""
 

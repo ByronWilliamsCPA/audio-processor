@@ -11,6 +11,7 @@ import hashlib
 import json
 import subprocess
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
@@ -19,6 +20,32 @@ import soundfile as sf
 from audio_processor.core.exceptions import AudioProcessorError
 from audio_processor.services import audio_converter
 from audio_processor.services.audio_converter import AudioConverter
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+# Lines of "ffprobe -hide_banner -decoders", copied from FFmpeg 7.1.
+DECODERS = """Decoders:
+ V..... = Video
+ A..... = Audio
+ S..... = Subtitle
+ .....D = Supports direct rendering method 1
+ ------
+ VFS..D h264                 H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10
+ VF...D png                  PNG (Portable Network Graphics) image
+ V....D librsvg              Librsvg rasterizer (codec svg)
+ A....D aac                  AAC (Advanced Audio Coding)
+ A....D mp3float             MP3 (MPEG audio layer 3) (codec mp3)
+ S..... pgssub               HDMV Presentation Graphic Stream subtitles (codec hdmv_pgs_subtitle)
+"""
+
+
+@pytest.fixture(autouse=True)
+def _no_cached_decoder_lists() -> Iterator[None]:
+    """Keep the stand-in's decoder lists out of other tests, and theirs out."""
+    audio_converter._decoder_lists.cache_clear()
+    yield
+    audio_converter._decoder_lists.cache_clear()
 
 
 class FakeTools:
@@ -32,6 +59,7 @@ class FakeTools:
             stderr (str): Error output of the conversion.
         """
         self.commands: list[list[str]] = []
+        self.listings = 0
         self.ffmpeg_code = ffmpeg_code
         self.stderr = stderr
 
@@ -46,6 +74,9 @@ class FakeTools:
         Returns:
             subprocess.CompletedProcess[str]: The canned result.
         """
+        if command == list(audio_converter.LIST_DECODERS_COMMAND):
+            self.listings += 1
+            return subprocess.CompletedProcess(command, 0, DECODERS, "")
         self.commands.append(command)
         if command[0] == "ffprobe":
             # The source states no duration; the FLAC written from it does.
@@ -122,6 +153,67 @@ def test_every_command_restricts_what_it_may_read(
         assert not {"hls", "concat", "dash", "concatf"} & set(demuxers)
         read = command[command.index("-i") + 1] if "-i" in command else command[-1]
         assert read.startswith("file:")
+
+
+def _values(command: list[str], option: str) -> list[str]:
+    return command[command.index(option) + 1].split(",")
+
+
+def test_every_command_limits_which_decoders_get_data(
+    source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tools = FakeTools()
+    monkeypatch.setattr(audio_converter.subprocess, "run", tools)
+    converter = AudioConverter(temp_dir=str(_prepare_dir(tmp_path)))
+
+    converter.prepare(source)
+    converter.prepare(source)
+
+    assert tools.listings == 1  # once per process, not once per command
+    media = ["h264", "png", "aac", "mp3float"]  # no librsvg, no pgssub
+    every = ["h264", "png", "librsvg", "aac", "mp3float", "pgssub"]
+    for command in tools.commands:
+        filling = command[command.index("-format_whitelist") + 1] == "nut"
+        expected = ["pcm_s16le"] if filling else media
+        assert _values(command, "-codec_whitelist") == expected
+        if command[0] == "ffmpeg":
+            # ffmpeg never needs a second, wider list.
+            assert not [a for a in command if a.startswith("-codec_whitelist:")]
+            continue
+        # ffprobe opens one decoder per stream and fails if one is refused.
+        assert _values(command, "-codec_whitelist:") == every
+        # A later list wins, so the strict one has to come first.
+        assert command.index("-codec_whitelist") < command.index("-codec_whitelist:")
+        # Either of these would decode with the complete list.
+        assert not {"-show_frames", "-count_frames"} & set(command)
+
+
+@pytest.mark.parametrize(
+    ("returncode", "listing"),
+    [(1, DECODERS), (0, ""), (0, "Decoders:\n ------\n A....D aac  AAC\n")],
+    ids=["ffprobe-fails", "no-table", "no-video-decoder"],
+)
+def test_no_upload_is_read_without_the_decoder_lists(
+    source: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    returncode: int,
+    listing: str,
+) -> None:
+    commands: list[list[str]] = []
+
+    def run(command: list[str], **_options: object) -> object:
+        commands.append(command)
+        return subprocess.CompletedProcess(command, returncode, listing, "")
+
+    monkeypatch.setattr(audio_converter.subprocess, "run", run)
+    converter = AudioConverter(temp_dir=str(_prepare_dir(tmp_path)))
+
+    for _ in range(2):  # a failure is not remembered
+        with pytest.raises(AudioProcessorError, match="list the decoders"):
+            converter.probe(source)
+
+    assert commands == [list(audio_converter.LIST_DECODERS_COMMAND)] * 2
 
 
 @pytest.mark.parametrize(

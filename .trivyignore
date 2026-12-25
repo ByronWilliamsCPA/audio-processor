@@ -62,11 +62,13 @@ CVE-2026-118370 exp:2027-02-23
 CVE-2026-137992 exp:2027-02-23
 
 # libxml2, including CRITICAL CVE-2026-6653. NOT fully ruled out. FFmpeg links
-# it through the DASH and IMF demuxers (not in the allowed list) and libbluray
-# (protocol not allowed), and also through librsvg, its SVG decoder. No allowed
-# container was found to hand an upload to that decoder, but this was not proven;
-# an FFmpeg "-codec_whitelist" would close it. CVE-2026-74860 concerns the
-# Python bindings, which are not installed.
+# it through the DASH and IMF demuxers (not in the allowed list), libbluray
+# (protocol not allowed) and librsvg, its SVG decoder. An upload could reach
+# librsvg (an SVG named in the APE tag of an AAC file) until the service passed
+# "-codec_whitelist". Shown since, on FFmpeg 6.1.1 and 7.1.6: no upload data is
+# handed to librsvg (tests/integration/test_audio_decoders.py). Not shown:
+# librsvg is still started, without data, and no proof covers all of FFmpeg.
+# CVE-2026-74860 concerns the Python bindings, which are not installed.
 CVE-2026-6653 exp:2027-02-23
 CVE-2026-74860 exp:2027-02-23
 CVE-2026-86138 exp:2027-02-23

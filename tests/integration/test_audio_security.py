@@ -175,6 +175,9 @@ def test_every_media_command_restricts_its_input(
     converter.validate_file(source)
     converter.prepare(source).path.unlink()
 
+    # The listing of decoders reads no file.
+    listing = list(audio_converter.LIST_DECODERS_COMMAND)
+    commands = [command for command in commands if command != listing]
     assert {command[0] for command in commands} == {"ffmpeg", "ffprobe"}
     assert len(commands) >= 6
     for command in commands:
@@ -183,6 +186,8 @@ def test_every_media_command_restricts_its_input(
         demuxers = options[options.index("-format_whitelist") + 1].split(",")
         assert protocols == "file"
         assert not {"hls", "concat", "dash", "concatf"} & set(demuxers)
+        decoders = options[options.index("-codec_whitelist") + 1].split(",")
+        assert not {"librsvg", "pgssub", "xbm"} & set(decoders)
         source_argument = (
             command[command.index("-i") + 1] if "-i" in command else command[-1]
         )

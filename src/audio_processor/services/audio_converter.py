@@ -9,12 +9,18 @@ This module wraps ffprobe and ffmpeg to:
 Every command that reads a media file limits ffmpeg to local files and to a
 fixed list of container demuxers. Without that, a text upload such as an HLS
 playlist or an ffconcat list makes ffmpeg read other files on the server.
+
+The same commands limit which decoders are handed a stream's packets. A small
+tag on an AAC upload can otherwise name almost any picture decoder, SVG
+included, and ffprobe decodes the picture while it looks at the file.
 """
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -47,6 +53,52 @@ INPUT_RESTRICTIONS: Final = (
     "-format_whitelist",
     ALLOWED_DEMUXERS,
 )
+
+# Picture codecs that only a file name can select. An APE tag stores a picture
+# with a file name, and the AAC demuxer takes the codec from the extension, so
+# a few bytes at the end of an ADTS upload can name any of these. No allowed
+# container has a codec tag or MIME type for them, so no real recording, video
+# or usual cover art needs them. SVG matters most: librsvg parses it with
+# libxml2. The names are FFmpeg codec names, taken from the image2 table of
+# FFmpeg 7.1 minus the codecs that the allowed demuxers can name themselves.
+PICTURE_CODECS_BY_NAME_ONLY: Final = frozenset(
+    {
+        "alias_pix",
+        "cri",
+        "dds",
+        "gem",
+        "hdr",
+        "jpegxl",
+        "pam",
+        "pbm",
+        "pcx",
+        "pfm",
+        "pgm",
+        "pgmyuv",
+        "phm",
+        "photocd",
+        "pictor",
+        "ppm",
+        "ptx",
+        "qoi",
+        "sunrast",
+        "svg",
+        "v210x",
+        "vbn",
+        "wbmp",
+        "webp",
+        "xbm",
+        "xface",
+        "xpm",
+        "xwd",
+    }
+)
+
+# Lists the decoders of the installed FFmpeg. It reads no media file.
+LIST_DECODERS_COMMAND: Final = ("ffprobe", "-hide_banner", "-decoders")
+LIST_DECODERS_TIMEOUT_SECONDS: Final = 10
+# A decoder whose name differs from its codec is listed with "(codec NAME)".
+_CODEC_OF_DECODER: Final = re.compile(r"\(codec (\S+)\)$")
 
 # File extensions that may be kept on a stored upload.
 SUPPORTED_SUFFIXES: Final = frozenset(
@@ -167,6 +219,140 @@ def _reached_seconds(progress: str) -> float:
     return max(positions, default=0) / 1_000_000
 
 
+@dataclass(frozen=True)
+class _DecoderLists:
+    """Values for ``-codec_whitelist``, made from the installed FFmpeg.
+
+    Attributes:
+        decodable (str): Decoders that may be handed packets: every audio
+            decoder, and every video decoder except those of
+            ``PICTURE_CODECS_BY_NAME_ONLY``.
+        every (str): Every decoder, for ffprobe to describe streams with.
+    """
+
+    decodable: str
+    every: str
+
+
+def _run_tool(
+    command: list[str],
+    *,
+    timeout: float,
+) -> subprocess.CompletedProcess[str]:
+    """Run ffmpeg or ffprobe and capture its output.
+
+    Args:
+        command (list[str]): Program name and arguments.
+        timeout (float): Seconds before the program is stopped.
+
+    Returns:
+        subprocess.CompletedProcess[str]: The finished process, whatever its
+            exit code.
+
+    Raises:
+        AudioProcessorError: If the program is missing or times out.
+    """
+    tool = "FFprobe" if command[0] == "ffprobe" else "FFmpeg"
+    try:
+        return subprocess.run(  # noqa: S603
+            command,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as e:
+        msg = f"{tool} timed out"
+        raise AudioProcessorError(msg, operation=command[0]) from e
+    except FileNotFoundError as e:
+        msg = f"{tool} not found. Please install FFmpeg."
+        raise AudioProcessorError(msg, operation=command[0]) from e
+
+
+@functools.cache
+def _decoder_lists() -> _DecoderLists:
+    """Ask the installed FFmpeg for its decoders, once per process.
+
+    FFmpeg can only be given a list of allowed decoders, not a list of refused
+    ones, and the names differ between builds, so the lists are made from what
+    is installed.
+
+    Returns:
+        _DecoderLists: The lists for this build.
+
+    Raises:
+        AudioProcessorError: If the decoders cannot be listed. No upload is
+            read without the lists.
+    """
+    # #ASSUME: external-resource: the table after "------" has one decoder per
+    # line, "flags name description", the first flag being A, V or S.
+    # #VERIFY: tests/integration/test_audio_decoders.py reads the lists of the
+    # installed build.
+    result = _run_tool(
+        list(LIST_DECODERS_COMMAND), timeout=LIST_DECODERS_TIMEOUT_SECONDS
+    )
+    every: list[str] = []
+    decodable: list[str] = []
+    kinds: set[str] = set()
+    for line in result.stdout.partition("------")[2].splitlines():
+        fields = line.split()
+        if len(fields) < 2:
+            continue
+        kind, name = fields[0][0], fields[1]
+        renamed = _CODEC_OF_DECODER.search(line)
+        codec = renamed[1] if renamed else name
+        every.append(name)
+        kinds.add(kind)
+        if kind == "A" or (kind == "V" and codec not in PICTURE_CODECS_BY_NAME_ONLY):
+            decodable.append(name)
+    if result.returncode != 0 or not {"A", "V"} <= kinds:
+        msg = "Could not list the decoders of FFmpeg"
+        raise AudioProcessorError(msg, operation=LIST_DECODERS_COMMAND[0])
+    return _DecoderLists(decodable=",".join(decodable), every=",".join(every))
+
+
+def _decode_restrictions() -> tuple[str, ...]:
+    """Return the options that go in front of an upload that ffmpeg reads.
+
+    Returns:
+        tuple[str, ...]: ``INPUT_RESTRICTIONS`` and the decoders that may be
+            handed packets.
+    """
+    # #CRITICAL: security: an upload chooses its codecs, and so which decoder
+    # parses its bytes.
+    # #VERIFY: tests/integration/test_audio_decoders.py builds uploads that
+    # name picture and subtitle decoders.
+    return (*INPUT_RESTRICTIONS, "-codec_whitelist", _decoder_lists().decodable)
+
+
+def _probe_restrictions() -> tuple[str, ...]:
+    """Return the options that go in front of an upload that ffprobe reads.
+
+    ffprobe opens a decoder for every stream to describe it, and gives up on
+    the whole file if one is refused, so a video or cover art needs a second,
+    complete list. FFmpeg puts the first, stricter list back while it reads
+    stream data (``avformat_find_stream_info``), so a decoder that is only on
+    the second list is started but handed no packet. Starting it does read the
+    stream's header (codec private data), so a subtitle track's header reaches
+    its decoder.
+
+    Returns:
+        tuple[str, ...]: The options. Their order matters: the second list
+            replaces the first for ffprobe's decoders only if it comes later.
+    """
+    # #ASSUME: security: ffprobe only describes streams. With -show_frames or
+    # -count_frames it would decode with the second list.
+    # #VERIFY: tests/unit/test_audio_commands.py rejects those options.
+    # #EDGE: security: a decoder's start-up parses bytes of the upload even when
+    # no packet follows.
+    # #VERIFY: tests/integration/test_audio_decoders.py shows it for VobSub.
+    every = _decoder_lists().every
+    # The colon with nothing after it is a stream specifier for every stream.
+    return (*_decode_restrictions(), "-codec_whitelist:", every)
+
+
 def _file_argument(path: Path) -> str:
     """Spell a path so that ffmpeg can only treat it as a local file.
 
@@ -237,14 +423,14 @@ class AudioConverter:
 
         # #CRITICAL: ExternalResources: ffprobe reads an uploaded file; it must
         # be installed, answer in time and open nothing but that file.
-        # #VERIFY: _run handles a missing binary and a timeout, and
-        # INPUT_RESTRICTIONS limits what can be opened.
-        result = self._run(
+        # #VERIFY: _run_tool handles a missing binary and a timeout, and
+        # _probe_restrictions limits what can be opened and decoded.
+        result = _run_tool(
             [
                 "ffprobe",
                 "-v",
                 "error",
-                *INPUT_RESTRICTIONS,
+                *_probe_restrictions(),
                 "-print_format",
                 "json",
                 "-show_format",
@@ -525,9 +711,9 @@ class AudioConverter:
         )
         # #CRITICAL: ExternalResources: ffmpeg reads an uploaded file; it must
         # be installed, finish in time and open nothing but that file.
-        # #VERIFY: _run handles a missing binary and a timeout, and
-        # INPUT_RESTRICTIONS limits what can be opened.
-        result = self._run(
+        # #VERIFY: _run_tool handles a missing binary and a timeout, and
+        # _decode_restrictions limits what can be opened and decoded.
+        result = _run_tool(
             [
                 "ffmpeg",
                 "-hide_banner",
@@ -540,7 +726,7 @@ class AudioConverter:
                 "-max_alloc",
                 str(MAX_ALLOC_BYTES),
                 "-y",
-                *INPUT_RESTRICTIONS,
+                *_decode_restrictions(),
                 "-i",
                 _file_argument(source),
                 "-map",
@@ -601,7 +787,7 @@ class AudioConverter:
         # keeps the timestamps the decoding pass wrote.
         # #VERIFY: late-audio, gap and format-change tests,
         # tests/integration/test_audio_prepare.py.
-        result = self._run(
+        result = _run_tool(
             [
                 "ffmpeg",
                 "-hide_banner",
@@ -616,6 +802,8 @@ class AudioConverter:
                 "file",
                 "-format_whitelist",
                 "nut",
+                "-codec_whitelist",
+                "pcm_s16le",
                 "-i",
                 _file_argument(decoded),
                 "-map",
@@ -660,8 +848,8 @@ class AudioConverter:
             ValidationError: If the file cannot be read through.
         """
         # #CRITICAL: ExternalResources: ffmpeg reads an uploaded file here too.
-        # #VERIFY: same INPUT_RESTRICTIONS and timeout handling as the probe.
-        result = self._run(
+        # #VERIFY: same restrictions as the decoding pass, and a timeout.
+        result = _run_tool(
             [
                 "ffmpeg",
                 "-hide_banner",
@@ -669,7 +857,7 @@ class AudioConverter:
                 "-v",
                 "error",
                 "-nostats",
-                *INPUT_RESTRICTIONS,
+                *_decode_restrictions(),
                 "-i",
                 _file_argument(file_path),
                 "-map",
@@ -711,43 +899,6 @@ class AudioConverter:
             raise ValidationError(
                 msg, field="duration", value=duration, error_code="FILE_TOO_SHORT"
             )
-
-    def _run(
-        self,
-        command: list[str],
-        *,
-        timeout: float,
-    ) -> subprocess.CompletedProcess[str]:
-        """Run ffmpeg or ffprobe and capture its output.
-
-        Args:
-            command (list[str]): Program name and arguments.
-            timeout (float): Seconds before the program is stopped.
-
-        Returns:
-            subprocess.CompletedProcess[str]: The finished process, whatever its
-                exit code.
-
-        Raises:
-            AudioProcessorError: If the program is missing or times out.
-        """
-        tool = "FFprobe" if command[0] == "ffprobe" else "FFmpeg"
-        try:
-            return subprocess.run(  # noqa: S603
-                command,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout,
-                check=False,
-            )
-        except subprocess.TimeoutExpired as e:
-            msg = f"{tool} timed out"
-            raise AudioProcessorError(msg, operation=command[0]) from e
-        except FileNotFoundError as e:
-            msg = f"{tool} not found. Please install FFmpeg."
-            raise AudioProcessorError(msg, operation=command[0]) from e
 
     def _log_failure(
         self,

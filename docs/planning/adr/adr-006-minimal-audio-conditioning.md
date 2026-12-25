@@ -56,12 +56,21 @@ The review also found faults in the conversion that did run:
 6. **Measure in small blocks.** The quality check reads the file piece by piece and must stay under 150 MB for any
    length.
 7. **Restrict what FFmpeg may open.** Every FFmpeg and ffprobe call gets a list of allowed container formats and may
-   read local files only. Playlist formats are not on the list.
+   read local files only. Playlist formats are not on the list. A call that reads an upload also gets a list of the
+   decoders that may be handed its packets: every audio decoder, and every video decoder except the picture formats
+   that only a file name can select (SVG among them). The list is made from the installed build, once per process,
+   because decoder names differ between builds and FFmpeg takes no list of refused ones. `ffprobe` still starts a
+   decoder for every stream, because it gives up on the file otherwise, so the header of a subtitle track does reach
+   its decoder.
 8. **Duration comes from ffprobe.** The file's SHA-256 hash is recorded and used to recognise a saved response
    (ADR-007).
 
 ## Alternatives considered
 
+- **Allow audio decoders only.** `ffprobe` then refuses videos and files with cover art, because it opens a decoder for
+  every stream. With a second list for that step, a Matroska file with H.264 video still lost the position of a late
+  audio track: FFmpeg uses the video decoder to place the frames, and without it the file seemed to start where its
+  audio starts.
 - **Send a 48 kbps MP3.** The study proved this on a real two-hour file, and it is much smaller (43 MB). It is lossy, so
   a second file would be needed for measuring. FLAC allows one file with no codec question to argue about, and its size
   is well inside Deepgram's 2 GB limit. MP3 can be reconsidered if upload time becomes a problem.

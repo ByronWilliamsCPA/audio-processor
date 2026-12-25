@@ -58,7 +58,7 @@ state.
 
 | Call site | Work | Runs on | Timeout enforced by | Behavior when the awaiting task is cancelled |
 |---|---|---|---|---|
-| API `process_audio` | `validate_file` (ffprobe) | thread: `anyio.to_thread.run_sync(..., abandon_on_cancel=True, limiter=API_PROBE_LIMITER)` | 30 s `subprocess.run` timeout, plus 120 s for the measuring pass that a file with no stated duration needs (each kills its child) | thread abandoned; the children self-terminate ≤ 150 s |
+| API `process_audio` | `validate_file` (ffprobe) | thread: `anyio.to_thread.run_sync(..., abandon_on_cancel=True, limiter=API_PROBE_LIMITER)` | 30 s `subprocess.run` timeout, plus 120 s for the measuring pass that a file with no stated duration needs, plus 10 s once per process to list FFmpeg's decoders (each kills its child) | thread abandoned; the children self-terminate ≤ 160 s |
 | API `process_audio` | `mkstemp`, upload streaming | thread / native async (already correct) | n/a | unchanged |
 | Worker stage: convert/extract | ffmpeg via `AudioConverter` | thread: `anyio.to_thread.run_sync(..., abandon_on_cancel=True, limiter=WORKER_STAGE_LIMITER)` | `deadline.remaining()` passed as the `subprocess.run` timeout (`subprocess.run` kills the child on expiry) | abandoned; ffmpeg killed by its own timeout ≤ remaining budget |
 | Worker stage: quality assessment | librosa/numpy over decoded audio | thread (same dispatch) | not interruptible; bounded only by input size; see §4 duration cap | abandoned; completes on local data, result discarded |
