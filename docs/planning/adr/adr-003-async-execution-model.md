@@ -58,7 +58,7 @@ state.
 
 | Call site | Work | Runs on | Timeout enforced by | Behavior when the awaiting task is cancelled |
 |---|---|---|---|---|
-| API `process_audio` | `validate_file` (ffprobe) | thread: `anyio.to_thread.run_sync(..., abandon_on_cancel=True, limiter=API_PROBE_LIMITER)` | existing 30 s `subprocess.run` timeout (kills the child) | thread abandoned; ffprobe self-terminates ≤ 30 s |
+| API `process_audio` | `validate_file` (ffprobe) | thread: `anyio.to_thread.run_sync(..., abandon_on_cancel=True, limiter=API_PROBE_LIMITER)` | 30 s `subprocess.run` timeout, plus 120 s for the measuring pass that a file with no stated duration needs (each kills its child) | thread abandoned; the children self-terminate ≤ 150 s |
 | API `process_audio` | `mkstemp`, upload streaming | thread / native async (already correct) | n/a | unchanged |
 | Worker stage: convert/extract | ffmpeg via `AudioConverter` | thread: `anyio.to_thread.run_sync(..., abandon_on_cancel=True, limiter=WORKER_STAGE_LIMITER)` | `deadline.remaining()` passed as the `subprocess.run` timeout (`subprocess.run` kills the child on expiry) | abandoned; ffmpeg killed by its own timeout ≤ remaining budget |
 | Worker stage: quality assessment | librosa/numpy over decoded audio | thread (same dispatch) | not interruptible; bounded only by input size; see §4 duration cap | abandoned; completes on local data, result discarded |
@@ -94,6 +94,7 @@ class StageDeadline:
 - `AudioConverter.extract_audio` / `convert_for_asr` gain a required
   `timeout_seconds: float` parameter (replacing the internal read of
   `settings.job_timeout_seconds`). `probe` keeps its fixed 30 s.
+  PR 94 replaced both methods with `AudioConverter.prepare`, which takes the same `timeout_seconds`.
 - `DeepgramTranscriptionClient.transcribe` gains `timeout_seconds: float`,
   wired to the SDK's per-request HTTP timeout, not merely stored on `self`.
 - ARQ `WorkerSettings.job_timeout` becomes

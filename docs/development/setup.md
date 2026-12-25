@@ -85,9 +85,9 @@ uv sync --all-extras
 
 # This installs:
 # - Core dependencies (pydantic, structlog, click)
-# - Audio processing (librosa, pydub, ffmpeg-python, soundfile, silero-vad)
-# - ASR (deepgram-sdk)
-# - Job queue (redis, rq)
+# - Audio processing (numpy, soundfile); FFmpeg itself is installed separately
+# - Web API (FastAPI, uvicorn) and speech-to-text (deepgram-sdk)
+# - Job queue (arq, redis)
 # - Development tools (pytest, ruff, basedpyright)
 ```
 
@@ -211,19 +211,19 @@ uv run pre-commit install --install-hooks
 
 ### Import Errors
 
-**Problem: `ModuleNotFoundError: No module named 'librosa'`**
+**Problem: `ModuleNotFoundError: No module named 'soundfile'`**
 
 ```bash
 # Ensure you installed with --all-extras
 uv sync --all-extras
 
 # Verify audio packages are installed
-uv run python -c "import librosa, pydub, soundfile; print('OK')"
+uv run python -c "import numpy, soundfile; print('OK')"
 ```
 
 ### FFmpeg Issues
 
-**Problem: `pydub` warning about FFmpeg**
+**Problem: `ffmpeg` or `ffprobe` not found**
 
 FFmpeg is required for audio format conversion. Options:
 
