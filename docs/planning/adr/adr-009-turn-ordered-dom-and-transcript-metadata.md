@@ -14,8 +14,8 @@ source: "ASR lessons review 2026-12-25"
 
 > **Status**: Accepted
 > **Date**: 2026-12-25
-> **Supersedes**: The "Docling DOM as Unified Output Format" entry in the December 2025 PROJECT-PLAN.md, which called
-> itself ADR-003 but never had a file
+> **Supersedes**: The output format chosen in [ADR-001](./adr-001-initial-architecture.md), and the "Docling DOM as
+> Unified Output Format" entry in the December 2025 PROJECT-PLAN.md, which called itself ADR-003 but never had a file
 > **Relates to**: [ADR-005](./adr-005-asr-provider-strategy.md), [ADR-010](./adr-010-human-review-aids.md)
 
 ## Context

@@ -72,7 +72,7 @@ Audio Processor transforms spoken content into searchable, attributable text chu
 - ❌ **Real-time Streaming**: Batch processing only (real-time transcription excluded)
 - ❌ **Speaker Identification**: Anonymous speaker labels only (no name matching)
 - ❌ **Audio Enhancement**: No noise reduction, equalization, silence cutting, loudness change, or audio cleanup ([ADR-006](./adr/adr-006-minimal-audio-conditioning.md))
-- ❌ **Translation**: Single-language output only (language detection supported)
+- ❌ **Translation**: Single-language output only (the caller names the language; language detection is not supported)
 - ❌ **Custom Models**: No domain-specific training (key terms are in scope, see above)
 - 🔄 **Local ASR Deployment**: Deferred. Until it exists, all audio goes to an outside vendor
 - 🔄 **Advanced Analytics**: Sentiment analysis, topic extraction, action item detection deferred

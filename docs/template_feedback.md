@@ -638,15 +638,18 @@ jobs:
 
 ---
 
-### Required check "Dependency & Standards Validation" can never fail
+### Validation summary check passes when its jobs fail
 
 - **Priority**: High
 - **Category**: CI/CD
 - **Discovered**: 2026-12-25
 
-**Issue**: The `validation-summary` job in `pr-validation.yml` runs with `if: always()`. When one of its input jobs fails, it prints a warning, then prints "All validation checks passed!" and exits with success. The dead-code step also ends in `|| true`, and the link check sets `fail: false`.
+**Issue**: The generated job fails only when `core-validation` fails. A failed `dead-code` or `link-check` job prints
+a warning, followed by "All validation checks passed!". The dead-code step also ends in `|| true`, and the link check
+sets `fail: false`.
 
-**Context**: Found while listing which checks protect `main` in this repository. This is one of four checks required for a merge, and it stays green even when its own jobs crash.
+**Context**: Found while listing which checks protect `main` in this repository. This repository later removed the
+duplicate `core-validation` job (PR #80), which left this required check with no way to fail.
 
 **Suggested Fix**:
 
@@ -666,7 +669,10 @@ jobs:
 - **Category**: Testing
 - **Discovered**: 2026-12-25
 
-**Issue**: The generated guidance says to write unit tests with all external calls mocked. It does not say to check the mocked interface against the real package. A plain `MagicMock` accepts any call, so a test can pass against a function that has never existed. Coverage goes up, and the code does not work.
+**Issue**: The generated `.claude/context/testing-patterns.md` shows external services mocked by patching, and a
+folder guide added here later asks for all external calls mocked. Neither says to check the mocked interface against
+the real package. A plain `MagicMock` accepts any call, so a test can pass against a function that has never existed.
+Coverage goes up, and the code does not work.
 
 **Context**: In this repository, six tests mocked `listen.rest` on the Deepgram package. That attribute does not exist in the installed version or in the first version locked. The type checker reported it, and a `# pyright: ignore` comment on the same line silenced the report. All 475 tests passed with 93 percent coverage while every real transcription would have failed. The guidance in `src/audio_processor/services/CLAUDE.md` still asks for mocks, while `tests/CLAUDE.md` warns against a suppression on a mocked line.
 
@@ -679,7 +685,7 @@ jobs:
 
 **Affected Files**:
 
-- `{{cookiecutter.project_slug}}/tests/CLAUDE.md`
+- `{{cookiecutter.project_slug}}/.claude/context/testing-patterns.md`
 - `{{cookiecutter.project_slug}}/tests/conftest.py`
 - `{{cookiecutter.project_slug}}/pyproject.toml`
 

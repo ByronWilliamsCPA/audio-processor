@@ -87,9 +87,10 @@ WP2, WP3 and WP4 can be built side by side. WP5 joins them together. WP6 and WP7
 ### WP0: green main
 
 Nothing could be merged, because 36 published security warnings in four packages failed the required checks. Updating
-one package and removing an unused one cleared all but one. The last, in Pillow, has no fix yet and is recorded in
+one package and removing two unused ones cleared all but one. The last, in Pillow, has no fix yet and is recorded in
 [known vulnerabilities](../known-vulnerabilities.md). The container scan, Scorecard and fuzzing checks were also red.
-They are not required for a merge, and WP6 deals with them.
+They are not required for a merge. WP6 deals with the container scan and fuzzing; Scorecard needs working credentials
+(see the open decisions).
 
 ### WP1: plan and decisions
 
@@ -197,13 +198,13 @@ Done when:
 
 | Item | Why it waits |
 | --- | --- |
-| Reading from and writing to object storage | The contract says Google Cloud Storage. The storage choice needs an owner decision. |
+| Reading from and writing to object storage | The contract says Google Cloud Storage and the shared Level 0 page says S3-compatible storage. The owner needs to confirm which applies. |
 | Speech-to-text on our own machines | Needs a GPU and a real need for sensitive recordings. See the open decisions. |
 | One transcript per audio channel | No multi-channel recording has been seen yet. It changes billing and speaker handling. |
 | Daily spending limit | Needs a shared counter and a number from the owner. Each job's cost is reported from WP2 on. |
 | Detecting the same file uploaded twice | Useful, but saved responses already cover repeat runs of one job. |
 | Naming speakers, and checking that expected terms appear | Both help a reviewer. Neither blocks the pipeline. |
-| Our own text chunks if Unify is late | Unify owns chunking. Doing it twice would cause conflicts. |
+| Our own text chunks if the later stages are late | The Chunk stage owns chunking. Doing it twice would cause conflicts. |
 | Live streaming, translation | Out of scope in the original vision, and still so. |
 | Silence cutting (VAD) | Moves every timestamp and has no measured benefit (ADR-006). |
 | Error reports to Sentry | The code exists but is not switched on. Reports can include local variables, so keys and transcript text must be kept out first. |
@@ -215,7 +216,7 @@ Work continues on the default until you decide.
 | Question | What we do until then |
 | --- | --- |
 | May every recording go to an outside vendor? There is no local option. | All audio goes to the chosen vendor. |
-| Is it right to opt out of Deepgram keeping our audio? | Yes, we opt out. Deepgram's changelog of 2026-03-05 says list prices for pay-as-you-go and growth plans do not change. |
+| Is it right to opt out of Deepgram keeping our audio? | Yes. WP2 will opt out; the service does not yet. Deepgram's changelog of 2026-03-05 says list prices for pay-as-you-go and growth plans do not change. |
 | Who will check part of a real recording by hand, and which one? Without it we cannot measure accuracy. | No accuracy claims. |
 | How large may an upload be? The contract says 2 GB. | 500 MB. |
 | Which object storage: Google Cloud Storage, or something compatible with S3? | Files stay on a local disk volume. |
@@ -223,19 +224,20 @@ Work continues on the default until you decide.
 | Should there be a daily spending limit, and how much? | No limit. |
 | May the old plans and drafts be deleted? They are about 5,000 lines. | Kept, marked as superseded. |
 | Who can supply working credentials for the Scorecard, SonarCloud and baseline review checks? | Those checks stay as they are. |
-| Should the change requests below go to the contract's owners? | We write both old and new field names, so the output works either way. |
+| Should the change requests below go to the contract's owners? | The output will carry both old and new field names, so it works either way. |
 
 ## Change requests for the pipeline contracts
 
 The contracts live in another repository
 ([image-preprocessing-detector](https://github.com/williaby/image-preprocessing-detector)) and are not changed from
-here. The list covers `ingest-prepare-audio-contract.md`, `prepare-audio-unify-contract.md` and the Unify design. In
+here. The list covers `ingest-prepare-audio-contract.md`, `prepare-audio-unify-contract.md`, `chunk-embed-contract.md`
+and the Unify design. In
 review notes this list is called OUT-10.
 
 1. **Document format.** Say that the audio document is a real Docling document inside an envelope. If Unify wants plain
    layout elements, give them a source with start, end, speaker and confidence, and make the page box optional.
-2. **Fields that only fit paper.** Allow `page_range` to be null for audio. Say what `trust_score` means for audio, or
-   allow null.
+2. **Fields that only fit paper.** Allow `page_range` to be null for audio. Say what `trust_score` means for audio.
+   The contract already allows null for an unscored chunk set.
 3. **Speakers.** Change `audio_fields.speaker_id` to a list, `speaker_ids`, because one passage can hold two speakers.
    Let speaker and confidence be null. Let `audio_fields` be null for a summary.
 4. **Vendor names.** Rename `deepgram_metadata` to `asr_metadata` and add the provider. Accept the old name for one
@@ -252,7 +254,7 @@ Smaller mismatches to settle at the same time:
 - the storage names (`source_gcs_uri`, `GCS_WRITE_ERROR`) assume one storage vendor;
 - the job states differ (`validating`, `conditioning` and `assembling` there, `preprocessing` and `postprocessing`
   here);
-- the contract turns summaries on by default, and we turn them off (ADR-005);
+- the contract turns summaries on by default; ADR-005 turns them off, which WP2 will do;
 - the diagrams still show silence cutting and Nova-2.
 
 ## How we keep this honest

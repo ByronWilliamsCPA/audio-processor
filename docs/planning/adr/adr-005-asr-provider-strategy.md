@@ -20,8 +20,9 @@ source: "ASR lessons review 2026-12-25"
 
 ## Context
 
-ADR-001 chose Deepgram Nova-2 as the only speech-to-text (ASR) engine. Its reasons were error rates and prices that
-nobody measured here, and that no longer match the vendor's own pages.
+ADR-001 chose Deepgram Nova-2 as the only speech-to-text (ASR) engine. Its reasons were built-in speaker labels, no
+GPU and simple
+integration, supported by error rates and prices that nobody measured here.
 
 - **The call never worked.** The code used a path in the vendor's Python package (SDK) that does not exist in the
   installed version, 7.16, or in 5.3, the version first locked. The unit tests replaced that same path with a fake
@@ -57,8 +58,9 @@ This clip shows how the interfaces behave. It says nothing about accuracy on rea
    retries are decided by the job code (ADR-007).
 3. **The whole recording goes in one request.** We do not split files. Splitting restarts speaker labels.
 4. **Key terms are supported.** A key term is a name or piece of jargon the vendor should expect. A request may send up
-   to 100 terms, each at most 50 characters and 5 words, without the characters `< > { } [ ] \`. Requests outside those
-   limits get a 422. No terms are sent by default.
+   to 100 terms, each at most 50 characters and 5 words, without the characters `< > { } [ ] \`, and about 500 tokens
+   in
+   total (Deepgram's limit). Requests outside those limits get a 422. No terms are sent by default.
 5. **Summaries are off by default.** A live Deepgram summary invented content ("the permanent callback is being
    reassured atams 15"). A caller who asks for a summary still gets one.
 6. **Deepgram is told not to keep our audio** (`mip_opt_out=true`, which its documentation describes as zero retention).
@@ -100,8 +102,9 @@ reports a cost in its response headers.
   same words, but 14.8 percent of them carried a different speaker number.
 - **Known limit**: a recording with one speaker per channel is mixed down to one channel, so that exact separation is
   lost. Per-channel transcription is deferred.
-- `diarize=true` is the older way to ask Deepgram for speaker labels. The newer setting gave the same speakers on the
-  live clip, so it can be revisited later.
+- Deepgram has deprecated `diarize=true`, which stays on its older v1 diarizer, in favour of `diarize_model`. On the
+  live
+  clip the newer model found the same two speakers and differed on one word of 127, so switching is left for later.
 
 ## Validation
 

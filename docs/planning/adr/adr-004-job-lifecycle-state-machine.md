@@ -302,12 +302,14 @@ transitions, matching job ids and stale-record check still stand. Where the text
 section wins.
 
 - **Some failures in section 2 are not safe to retry.** A 504 from the vendor, a read or write timeout, and a connection
-  dropped after sending may all have been billed. They now end the job. The full table is in
+  dropped after sending may all have been billed. They must end the job. The full table is in
   [ADR-007](./adr-007-raw-responses-and-billed-calls.md).
 - **The double-billing window in section 3 is not "a few store round-trips".** It is the whole vendor call and the work
-  after it. In a test, stopping the worker during a call led to two billed calls. The risk is no longer accepted.
+  after it. In a test with a stand-in vendor, stopping the worker during a call led to two calls, each of which a real
+  vendor would bill. The risk is no longer accepted.
 - **ARQ 0.28 does not run a job again when it passes its time limit.** It raises `TimeoutError` and the job is final.
-  Only a stopped worker or an explicit `Retry` leads to another run. The context and the last row of the section 2 table
+  A stopped worker, an explicit `Retry`, or a worker whose event loop stays blocked until ARQ's in-progress lock (the
+  time limit plus 10 seconds) expires can lead to another run. The context and the last row of the section 2 table
   say otherwise and are wrong.
 - **The raw vendor response is saved before it is parsed.** A second run finds it and does not pay again. This replaces
   the "Deepgram-call ledger" that was rejected above.

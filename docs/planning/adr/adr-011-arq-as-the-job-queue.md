@@ -12,7 +12,7 @@ component: Development-Tools
 source: "ASR lessons review 2026-12-25"
 ---
 
-> **Status**: Accepted (retrospective: the code already works this way)
+> **Status**: Accepted (retrospective for the choice of ARQ only; decisions 2, 3, 5, 6 and 7 are not yet built)
 > **Date**: 2026-12-25
 > **Supersedes**: The Redis Queue (RQ) choice named in [ADR-001](./adr-001-initial-architecture.md)
 > **Relates to**: [ADR-003](./adr-003-async-execution-model.md), [ADR-004](./adr-004-job-lifecycle-state-machine.md)
@@ -65,6 +65,7 @@ Reading and running version 0.28 showed behaviour that our documents had wrong o
 ## Validation
 
 - An integration test runs the API, Redis and a worker together, from upload to finished transcript.
-- Four short jobs on one worker all finish. In the review, three were billed and none finished.
+- Four short jobs on one worker all finish. In the review, with a stand-in vendor, three reached the paid call and
+  none finished.
 - A stop signal during a vendor call leads to one billed call and a finished job.
 - A search of live documents finds no statement that the service uses RQ.

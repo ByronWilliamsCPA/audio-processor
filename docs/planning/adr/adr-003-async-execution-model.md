@@ -261,12 +261,13 @@ this section wins.
 - **The memory formula in section 4 was wrong.** It assumed the quality check needs 4 times the size of the WAV file.
   Measured, the old check needed about 20 times. A one-hour file (115 MB) added about 2.4 GB, and a two-hour file needed
   about 5.2 GB. The 2 GiB limit would have failed even with the one-hour cap.
-- **The fix is to read in small blocks.** A prototype gave the same numbers for a two-hour file using 67 to 82 MB. The
+- **The fix is to read in small blocks.** A prototype gave the same numbers for a two-hour file using 67 MB (a second
+  run on a one-hour file peaked at 82 MB). The
   requirement is now under 150 MB for any length. The vendor upload also reads from disk in pieces.
 - **There is no one-hour cap.** `audio_max_duration_hours` stays at 4.0. The cap existed only to protect memory, and it
   would have rejected the two-hour meeting that the study was built on.
 - **The formula and invariant I-3 are withdrawn.** Memory no longer grows with the length of the recording.
   `worker_max_jobs` stays at 2 to begin with.
-- **The transcription stage no longer uses an SDK.** The time limit goes to our own HTTP client
+- **The transcription stage will not use an SDK.** The time limit will go to our own HTTP client
   ([ADR-005](./adr-005-asr-provider-strategy.md)). Files are FLAC, not WAV
   ([ADR-006](./adr-006-minimal-audio-conditioning.md)).

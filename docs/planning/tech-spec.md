@@ -34,7 +34,7 @@ FastAPI-based async audio processing service that sends one lossless copy of eac
 - **Linter**: Ruff (PyStrict-aligned rules, 88-char line length)
 - **Type Checker**: BasedPyright (strict mode)
 - **Formatter**: Ruff format
-- **Testing**: pytest 8.x with pytest-asyncio
+- **Testing**: pytest 9.x with pytest-asyncio
 
 ### External Services
 
@@ -163,7 +163,7 @@ class Utterance:
 # Job (Processing State)
 class Job:
     job_id: str
-    status: JobStatus            # Enum: queued, processing, completed, failed
+    status: JobStatus            # Enum: pending, queued, preprocessing, transcribing, postprocessing, completed, failed
     progress: JobProgress | None
     source_file: AudioFile
     created_at: datetime
@@ -214,10 +214,10 @@ The server creates the job id. Priority and language detection are not supported
 
 ```json
 {
-  "job_id": "audio_abc123",
+  "job_id": "0f8b6c1e-2a4d-4b7e-9d3f-5c6a7b8e9f10",
   "status": "queued",
-  "created_at": "2025-12-04T10:30:00Z",
-  "status_url": "/api/v1/status/audio_abc123"
+  "status_url": "/api/v1/status/0f8b6c1e-2a4d-4b7e-9d3f-5c6a7b8e9f10",
+  "message": "Audio file accepted for processing"
 }
 ```
 
@@ -225,21 +225,24 @@ The server creates the job id. Priority and language detection are not supported
 
 ```json
 {
-  "job_id": "audio_abc123",
+  "job_id": "0f8b6c1e-2a4d-4b7e-9d3f-5c6a7b8e9f10",
   "status": "completed",
   "processing": {
-    "duration_seconds": 390,
-    "cost_usd": 0.03
+    "created_at": "2026-12-25T10:30:00Z",
+    "completed_at": "2026-12-25T10:36:30Z"
   },
   "transcription": {
     "language": "en",
     "word_count": 8500,
-    "speaker_count": 3
+    "speaker_count": 3,
+    "duration_ms": 3600000
   },
-  "outputs": {
-    "docling_dom_url": "/api/v1/artifacts/audio_abc123/docling_dom.json",
-    "transcript_txt_url": "/api/v1/artifacts/audio_abc123/transcript.txt"
-  }
+  "quality": { "quality_level": "good" },
+  "artifacts": {
+    "docling_dom": "/api/v1/artifacts/0f8b6c1e-2a4d-4b7e-9d3f-5c6a7b8e9f10/docling_dom.json",
+    "transcript_txt": "/api/v1/artifacts/0f8b6c1e-2a4d-4b7e-9d3f-5c6a7b8e9f10/transcript.txt"
+  },
+  "result": {}
 }
 ```
 
@@ -252,8 +255,8 @@ this page were never built.
 
 | Command | Purpose | State |
 | --------- | --------- | --------- |
-| `audio-processor config` | Show configuration | Exists |
-| `audio-processor process` | Process one local file without Redis | Planned in WP7 |
+| `audio_processor config` | Show configuration | Exists |
+| `audio_processor process` | Process one local file without Redis | Planned in WP7 |
 
 ## 6. Security
 

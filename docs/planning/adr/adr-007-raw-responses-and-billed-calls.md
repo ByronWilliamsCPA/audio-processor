@@ -24,8 +24,10 @@ A transcription request costs money each time it is sent, even when we lose the 
 
 - **The answer was thrown away on any parsing error.** The paid call and the parsing sat in one `try` block, and nothing
   wrote the raw response to disk.
-- **A restart paid twice.** The review stopped a worker during a vendor call, as any deployment does. The queue ran the
-  job again and a second call was billed. ADR-004 had accepted this risk because it judged the window to be "a few
+- **A restart would pay twice.** The review stopped a worker during a call to a stand-in vendor, as any deployment
+  does.
+  The queue ran the job again and made a second call, which a real vendor would bill. ADR-004 had accepted this risk
+  because it judged the window to be "a few
   milliseconds wide". The window is the whole vendor call, plus the work after it.
 - **One setting closes the most common case.** With `job_completion_wait` set to 30 seconds, the same restart let the
   running job finish, with one billed call.
@@ -66,7 +68,8 @@ A provider call is one HTTP request. Only the job code may ask for another one.
 ElevenLabs is stricter because one request may be long and expensive, and it may have been billed whatever the error
 says.
 
-If a job is run again and finds that a call was started but no response was saved, it does not call again. It fails with
+The 'call started' mark is removed when a call fails in a way the table allows to be repeated. If a job is run again
+and finds the mark with no saved response, it does not call again. It fails with
 the code `OUTCOME_UNKNOWN`, and a person decides whether to pay for another attempt.
 
 ### Shutting down

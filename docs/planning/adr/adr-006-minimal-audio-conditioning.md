@@ -31,7 +31,7 @@ The review found reasons not to connect them:
 - **The study did not need it.** It sent plain mono audio with no silence cutting and no loudness change. Neither
   Deepgram nor ElevenLabs was found to repeat text or to write text over silence.
 - **The code was expensive to carry.** The VAD package pulled in about 5.4 GB of machine-learning and GPU libraries, and
-  every process loaded them at start. It also downloaded and ran code from the internet at run time.
+  every process loaded them at start. It was also written to download code from the internet and run it on first use.
 
 The review also found faults in the conversion that did run:
 
@@ -73,8 +73,9 @@ The review also found faults in the conversion that did run:
 ## Consequences
 
 - Vendor timestamps can be used directly against the source recording.
-- `speech_ratio`, a field in the Prepare-Audio to Unify contract, came only from the VAD code. It is now worked out from
-  the word timings the vendor returns, and the output says which method was used (ADR-009).
+- `speech_ratio`, a field in the Prepare-Audio to Unify contract, came only from the VAD code. It will be worked out
+  from
+  the word timings the vendor returns, and the output will say which method was used (ADR-009).
 - Silence in a recording is billed at the normal rate. We accept that cost to keep the timestamps correct.
 - A stereo recording whose channels cancel out becomes silent when mixed to mono. The hard stop turns that into a clear
   error with no charge. Choosing the louder channel instead is deferred.
