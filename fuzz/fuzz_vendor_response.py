@@ -11,8 +11,8 @@ Most inputs are responses with the right shape and some wrong values, so that
 the fuzzer gets past the first check; a few are arbitrary bytes.
 
 Usage:
-    uv run --with atheris==3.1.0 python fuzz/fuzz_vendor_response.py \
-        -max_total_time=60
+    uv run --python 3.12 --frozen --all-extras --with atheris==3.1.0 \
+        python fuzz/fuzz_vendor_response.py -max_total_time=60
 """
 
 from __future__ import annotations
