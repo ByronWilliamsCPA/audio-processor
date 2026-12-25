@@ -740,6 +740,8 @@ had passed.
 - `{{cookiecutter.project_slug}}/.github/workflows/reuse.yml`
 - `{{cookiecutter.project_slug}}/.github/workflows/ci.yml`
 
+---
+
 ### Logging setup is never called, and its tracebacks can print secrets
 
 - **Priority**: High
@@ -759,6 +761,34 @@ record, set `hide_input_in_errors=True` on the settings model, and add a test th
 
 - `{{cookiecutter.project_slug}}/src/{{cookiecutter.project_slug}}/utils/logging.py`
 - `{{cookiecutter.project_slug}}/src/{{cookiecutter.project_slug}}/core/config.py`
+
+---
+
+### Template container files cannot start a FastAPI and ARQ project
+
+- **Priority**: High
+- **Category**: Configuration
+- **Discovered**: 2026-12-25
+
+**Issue**: Three defects in the generated container setup:
+
+1. The `Dockerfile` runs `uv sync` with no `--extra`, so a project that keeps its web framework and queue in optional extras builds an image that cannot import them.
+2. `docker-compose.prod.yml` sets `volumes: []` to drop development mounts. Compose appends lists when files are layered, so the mounts remain; only `!override` or `!reset` removes them.
+3. The same overlay sets `deploy.replicas: 2` for a service that has `container_name` and a fixed host port, which Compose rejects.
+
+**Context**: Found while making both compose stacks finish a job end to end. The API and worker could not start, and the production overlay failed to come up.
+
+**Suggested Fix**:
+
+1. Pass the runtime extras to `uv sync` in the template `Dockerfile`, and add an image smoke test that imports the application.
+2. Ship a production compose file that is complete on its own, or use `!override` and `!reset`.
+3. Remove `container_name` from services that the template scales.
+
+**Affected Files**:
+
+- `{{cookiecutter.project_slug}}/Dockerfile`
+- `{{cookiecutter.project_slug}}/docker-compose.yml`
+- `{{cookiecutter.project_slug}}/docker-compose.prod.yml`
 
 ---
 

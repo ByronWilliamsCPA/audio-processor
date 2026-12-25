@@ -1,310 +1,111 @@
-# Trivy Ignore File for Audio Processor
-# This file documents vulnerabilities that are accepted risks or cannot be fixed yet.
-# Each entry should have a clear justification.
-
-# CVE-2025-13601 - libglib2.0-0t64 heap buffer overflow in g_escape_uri_string()
-# Status: No fix available in Debian as of 2025-12-06
-# Severity: HIGH
-# Risk Assessment: LOW for this application
-# Justification:
-#   - Vulnerability requires calling g_escape_uri_string() with a very large number
-#     of unacceptable characters that need escaping
-#   - This application does not use GLib URI escaping functionality
-#   - Upstream patches exist (glib 2.86.2) but not yet backported to Debian
-#   - Tracking: Debian bug #1121488
-# References:
-#   - https://security-tracker.debian.org/tracker/CVE-2025-13601
-#   - https://gitlab.gnome.org/GNOME/glib/-/issues/3827
-#   - https://gitlab.gnome.org/GNOME/glib/-/merge_requests/4914
-# Review Date: 2025-12-06
-# Next Review: When Debian releases patch (monitor bug #1121488)
-CVE-2025-13601
-
-# CVE-2025-64720, CVE-2025-65018, CVE-2025-66293 - libpng16-16t64 vulnerabilities
-# Status: No fix available in Debian 13.2 as of 2025-12-06
-# Severity: HIGH (all three)
-# Risk Assessment: LOW for this application
-# Justification:
-#   - CVE-2025-64720: Buffer overflow in png_image_read_composite
-#   - CVE-2025-65018: Heap buffer overflow in libpng
-#   - CVE-2025-66293: Out-of-bounds read in png_image_read_composite
-#   - Application uses libpng only through Python libraries (Pillow, matplotlib)
-#   - No direct manipulation of PNG internals or untrusted PNG files in processing pipeline
-#   - Debian security tracker shows "affected" status with no fix version yet
-# References:
-#   - https://security-tracker.debian.org/tracker/CVE-2025-64720
-#   - https://security-tracker.debian.org/tracker/CVE-2025-65018
-#   - https://security-tracker.debian.org/tracker/CVE-2025-66293
-# Review Date: 2025-12-06
-# Next Review: When Debian releases patched version
-CVE-2025-64720
-CVE-2025-65018
-CVE-2025-66293
-
-# CVE-2026-40393 - libgbm1 / mesa-libgallium (Mesa GBM / Gallium)
-# Status: will_not_fix (Debian security tracker)
-# Severity: CRITICAL
-# Risk Assessment: NEGLIGIBLE for this application
-# Justification:
-#   - Vulnerability is in Mesa's hardware-accelerated graphics buffer
-#     management (GBM) and Gallium driver layer
-#   - This is a server-side audio processing service: no display server,
-#     no GPU access, no graphics rendering, headless container
-#   - libgbm1 / mesa-libgallium are pulled in only as transitive deps of
-#     libavcodec-extra (ffmpeg) for hardware video acceleration codepaths
-#     that this application never exercises
-#   - Container runs as non-root user with no /dev/dri access
-# References:
-#   - https://security-tracker.debian.org/tracker/CVE-2026-40393
-# Review Date: 2026-05-18
-# Next Review: 2026-07-17 (60-day cap per CLAUDE.md unfixed-CVE policy)
-CVE-2026-40393
-
-# CVE-2026-5673 - libtheoradec1 (Theora video decoder)
-# Status: fix_deferred (Debian security tracker)
-# Severity: HIGH
-# Risk Assessment: NEGLIGIBLE for this application
-# Justification:
-#   - libtheoradec1 decodes Ogg Theora video streams
-#   - This is an audio processing service; it does not decode video
-#   - libtheoradec1 is pulled in transitively by libavcodec-extra (ffmpeg)
-#     for completeness of codec support, but the application never invokes
-#     Theora decoding via ffmpeg
-#   - Debian has classified this as fix_deferred, meaning low-impact in
-#     typical Debian deployments
-# References:
-#   - https://security-tracker.debian.org/tracker/CVE-2026-5673
-# Review Date: 2026-05-18
-# Next Review: 2026-07-17 (60-day cap per CLAUDE.md unfixed-CVE policy)
-CVE-2026-5673
-
-# ----------------------------------------------------------------------
-# Base-image transitive C library CVEs (Debian 13 trixie, python:3.12-slim)
-# ----------------------------------------------------------------------
-# The remaining suppressions below cover CVEs in C libraries that ship in
-# the python:3.12-slim base image as transitive dependencies of build tools
-# (curl, git), ffmpeg's libavcodec-extra, and standard glibc-adjacent system
-# libraries (ncurses, expat, libxml2). None of these libraries are exercised
-# by the application's request path:
+# Accepted findings of the container scan (Trivy, HIGH and CRITICAL).
 #
-#   - All outbound TLS in Python code goes through OpenSSL via the
-#     'cryptography' and 'urllib3' packages, NOT GnuTLS, mbedTLS, libssh-4,
-#     or libssh2-1t64. The C-level TLS libraries are present only because
-#     curl and ffmpeg link them.
-#   - 'curl' is used only for image-build operations (downloading UV in the
-#     builder stage) and runtime healthchecks against localhost. It does
-#     not handle untrusted remote endpoints in the request path.
-#   - 'libexpat1' and 'libxml2' are not invoked anywhere in src/ (verified
-#     by grep). No Python code uses xml.etree, lxml, or any XML parser.
-#   - 'ncurses' (libncursesw6, libtinfo6, ncurses-base) is a terminal
-#     capability library; this is a headless server with no TTY rendering.
-#   - 'libsndfile1' is a declared Python dependency for future audio I/O,
-#     but no application code currently invokes it (verified by grep).
-#     CVE-2026-37555 is in the IMA ADPCM reader; even when audio I/O is
-#     wired up, the application will not process untrusted IMA-encoded WAV
-#     inputs.
+# An entry is here only if Debian 13 (trixie), the release of the base image, has
+# no fixed package: the Debian security tracker listed every one as "open" for
+# trixie on the review date, and "apt-get upgrade" had nothing to install. Some
+# are fixed in Debian unstable, which the image does not use.
 #
-# The container also runs as a non-root user (appuser, UID 1000) with no
-# privileged operations or device access. Each block below names the CVE
-# family, severity inventory, and the package family. All entries have
-# Review Date: 2026-05-18 and Next Review: 2026-07-17 (60-day reassess cap
-# per CLAUDE.md unfixed-CVE policy). All details documented in
-# docs/known-vulnerabilities.md under "Base-image transitive library CVEs".
+# Before adding an entry: try the base image digest, "apt-get upgrade" and
+# removing the package. Give a reason that is true for the built image.
+#
+# Review date: 2026-12-25. Each entry expires on 2027-02-23 (60-day cap), after
+# which the scan fails again until it has been reviewed.
+# Details: docs/known-vulnerabilities.md, "Container image findings".
 
-# curl / libcurl4t64 - HTTP transfer library
-#   CVE-2026-5773 (HIGH, affected): wrong SMB file transfer
-#   CVE-2026-6276 (HIGH): cookie information disclosure
-CVE-2026-5773
-CVE-2026-6276
+# util-linux (libblkid1, liblastlog2-2, libmount1, libsmartcols1, libuuid1).
+# Flaws in privileged mount and nsenter operations. The mount, su and nsenter
+# programs are removed from the image, no file is setuid or setgid, and the
+# service runs as an unprivileged user. Only the libraries remain.
+CVE-2026-76642 exp:2027-02-23
+CVE-2026-78408 exp:2027-02-23
+CVE-2026-78409 exp:2027-02-23
+CVE-2026-78410 exp:2027-02-23
 
-# libexpat1 - XML parser library
-#   CVE-2026-25210 (HIGH): information disclosure / data corruption
-#   CVE-2026-45186 (HIGH): computational complexity DoS
-#   CVE-2025-59375 (HIGH, no fix): DoS via large dynamic memory allocation on crafted XML.
-#     Not invoked by application Python (no XML parser imported in src/, verified by grep).
-#     expat is linked by ffmpeg's XML-based demuxers (e.g. TTML/SMIL), which a crafted upload
-#     could in principle reach; impact is memory-amplification DoS only (no RCE), bounded by
-#     the /process upload size cap, the ffmpeg subprocess timeout, and container memory limits.
-CVE-2026-25210
-CVE-2026-45186
-CVE-2025-59375
+# dpkg. Directory traversal while unpacking source packages with dpkg-source,
+# which is not installed.
+CVE-2026-91094 exp:2027-02-23
 
-# libgnutls30t64 - GnuTLS transport security
-#   CVE-2026-33845 (CRITICAL): DTLS zero-length DoS
-#   CVE-2026-33846 (HIGH, affected): DoS via heap buffer overflow
-#   CVE-2026-42009 (HIGH, affected): DoS via DTLS packet reordering
-#   CVE-2026-42010 (HIGH): authentication bypass via NUL character
-#   CVE-2026-3833  (HIGH): policy bypass due to case-sensitive comparison
-#   CVE-2026-42011 (HIGH): security bypass via incorrect name validation
-CVE-2026-33845
-CVE-2026-33846
-CVE-2026-42009
-CVE-2026-42010
-CVE-2026-3833
-CVE-2026-42011
+# libacl1. Local privilege escalation through libacl path functions. The image
+# has one unprivileged service account and nothing runs with more privilege.
+CVE-2026-54369 exp:2027-02-23
 
-# libmbedcrypto16 - Mbed TLS cryptography
-#   CVE-2026-34873 (CRITICAL): client impersonation during TLS 1.3
-#   CVE-2026-34875 (HIGH): arbitrary code execution
-#   CVE-2026-25835 (HIGH): improper API misuse
-#   CVE-2026-34872 (HIGH): shared secret leak
-CVE-2026-34873
-CVE-2026-34875
-CVE-2026-25835
-CVE-2026-34872
+# glibc. Overflow when converting text to the CP1255 character set, which needs
+# a CP1255 locale; the image has only C, C.utf8 and POSIX.
+CVE-2026-146838 exp:2027-02-23
 
-# ncurses family (libncursesw6, libtinfo6, ncurses-base)
-#   CVE-2025-69720 (HIGH): buffer overflow may lead to code execution
-CVE-2025-69720
+# cjson (libcjson1) and Mbed TLS (libmbedcrypto16, the two CRITICAL TLS 1.3
+# handshake flaws). Only librist4 links them, for RIST streaming. Every FFmpeg
+# and FFprobe command that reads an upload allows the "file" protocol only, and
+# the service's own TLS uses OpenSSL.
+CVE-2026-16554 exp:2027-02-23
+CVE-2026-29036 exp:2027-02-23
+CVE-2026-67215 exp:2027-02-23
+CVE-2026-67216 exp:2027-02-23
+CVE-2026-87933 exp:2027-02-23
+CVE-2026-115490 exp:2027-02-23
+CVE-2026-116375 exp:2027-02-23
 
-# libsndfile1 - audio I/O (currently unused; dependency reserved for future use)
-#   CVE-2026-37555 (HIGH, fix_deferred): integer overflow in ima_reader_init
-CVE-2026-37555
+# krb5. Linked by network protocol libraries (SFTP through libssh-4, ZeroMQ),
+# which the "file" protocol restriction keeps uploads away from. The service
+# uses no Kerberos, and no KDC is installed.
+CVE-2026-137717 exp:2027-02-23
+CVE-2026-144713 exp:2027-02-23
+CVE-2026-144715 exp:2027-02-23
 
-# libssh-4 - SSH client library (transitive via curl/git)
-#   CVE-2026-0966 (HIGH, affected): DoS via zero-length input
-#   CVE-2026-3731 (HIGH): DoS via out-of-bounds read
-CVE-2026-0966
-CVE-2026-3731
+# libexpat1 (denial of service and overflow on crafted XML). The system library
+# is linked by fontconfig (which reads the system's own font configuration) and
+# libgbm1. No module of the service imports an XML parser.
+CVE-2026-113351 exp:2027-02-23
+CVE-2026-115506 exp:2027-02-23
+CVE-2026-117610 exp:2027-02-23
+CVE-2026-118370 exp:2027-02-23
+CVE-2026-137992 exp:2027-02-23
 
-# libssh2-1t64 - SSH2 client library (transitive via curl)
-#   CVE-2026-7598 (CRITICAL): integer overflow via large username/password
-CVE-2026-7598
+# libxml2, including CRITICAL CVE-2026-6653. NOT fully ruled out. FFmpeg links
+# it through the DASH and IMF demuxers (not in the allowed list) and libbluray
+# (protocol not allowed), and also through librsvg, its SVG decoder. No allowed
+# container was found to hand an upload to that decoder, but this was not proven;
+# an FFmpeg "-codec_whitelist" would close it. CVE-2026-74860 concerns the
+# Python bindings, which are not installed.
+CVE-2026-6653 exp:2027-02-23
+CVE-2026-74860 exp:2027-02-23
+CVE-2026-86138 exp:2027-02-23
+CVE-2026-86140 exp:2027-02-23
+CVE-2026-86142 exp:2027-02-23
+CVE-2026-86143 exp:2027-02-23
+CVE-2026-86144 exp:2027-02-23
 
-# libxml2 - XML processing library
-#   CVE-2026-6732 (HIGH): DoS via crafted XML input
-CVE-2026-6732
+# SQLite (libsqlite3-0). Needs attacker-supplied SQL or database files. The
+# service opens no database and imports no SQLite module, and the sqlite3 shell
+# (CVE-2026-119586) is not installed.
+CVE-2026-119373 exp:2027-02-23
+CVE-2026-119374 exp:2027-02-23
+CVE-2026-119379 exp:2027-02-23
+CVE-2026-119586 exp:2027-02-23
+CVE-2026-154739 exp:2027-02-23
+CVE-2026-154740 exp:2027-02-23
 
-# perl-base - Perl interpreter core (transitive via dpkg system dependency)
-#   CVE-2026-42496 (CRITICAL): Archive::Tar < 3.08 allows symlink extraction outside target dir
-#   CVE-2026-8376  (CRITICAL): Perl heap buffer overflow in versions through 5.43.10
-#   CVE-2026-42497 (HIGH):    Archive::Tar < 3.08 allows hardlink extraction outside target dir
-#   CVE-2026-9538  (HIGH):    Archive::Tar < 3.10 allows memory exposure
-# Status: No fix available in Debian as of 2026-05-28 (perl-base 5.40.1-6, all "affected")
-# Risk Assessment: NEGLIGIBLE for this application
-# Justification:
-#   - perl-base ships in python:3.12-slim as a non-removable dpkg system dependency
-#   - No application code invokes perl, Archive::Tar, or any Perl module
-#   - Archive::Tar CVEs require calling Archive::Tar->extract() on a malicious tar archive;
-#     this application never extracts archives via Perl
-#   - CVE-2026-8376 (heap overflow) requires executing a crafted Perl script; the container
-#     does not execute any Perl scripts
-#   - Container runs as non-root (appuser, UID 1000) with no ability to run attacker-controlled
-#     Perl code
-# References:
-#   - https://security-tracker.debian.org/tracker/CVE-2026-42496
-#   - https://security-tracker.debian.org/tracker/CVE-2026-8376
-#   - https://security-tracker.debian.org/tracker/CVE-2026-42497
-#   - https://security-tracker.debian.org/tracker/CVE-2026-9538
-# Review Date: 2026-05-28
-# Next Review: 2026-07-27 (60-day cap per CLAUDE.md unfixed-CVE policy)
-CVE-2026-42496
-CVE-2026-8376
-CVE-2026-42497
-CVE-2026-9538
+# libx11, libxi6 and libxrender1. Each needs a malicious X server; the container
+# has no display. FFmpeg links them, so they cannot be removed.
+CVE-2026-88806 exp:2027-02-23
+CVE-2026-88807 exp:2027-02-23
+CVE-2026-109089 exp:2027-02-23
+CVE-2026-109090 exp:2027-02-23
 
-# perl-base - IO::Compress (same dpkg perl-base package, distinct advisory from Archive::Tar)
-#   CVE-2026-48962 (HIGH, no fix): IO::Compress < 2.220 arbitrary code execution via eval STRING
-#                                  on an attacker-controlled output glob in File::GlobMapper
-# Status: No fix available in Debian as of 2026-05-31 (perl-base 5.40.1-6, "affected")
-# Risk Assessment: NEGLIGIBLE for this application
-# Justification:
-#   - No application code invokes perl or the IO::Compress module (verified: grep of src/ for
-#     perl / IO::Compress returns nothing). This application is Python and never runs Perl.
-#   - The RCE requires a Perl caller passing an attacker-controlled output glob to IO::Compress;
-#     no such call path exists here.
-#   - perl-base is a non-removable dpkg system dependency of python:3.12-slim
-#   - Container runs as non-root (appuser, UID 1000) with no ability to run attacker Perl code
-# References:
-#   - https://security-tracker.debian.org/tracker/CVE-2026-48962
-# Review Date: 2026-05-31
-# Next Review: 2026-07-30 (60-day cap per CLAUDE.md unfixed-CVE policy)
-CVE-2026-48962
+# ncurses. Overflow in the infocmp program, which nothing in the service runs.
+CVE-2025-69720 exp:2027-02-23
 
-# ============================================================================
-# 2026-07-02 baseline refresh (Trivy scan on PR #75)
-# All entries below: no fixed version in Debian 13 (trixie) as of 2026-07-02
-# (Trivy status "affected", Fixed Version empty for every finding).
-# Documented in docs/known-vulnerabilities.md; Reassess-by: 2026-08-31
-# (60-day cap per CLAUDE.md unfixed-CVE policy).
-# ============================================================================
+# libsndfile1. Overflow reading IMA ADPCM WAV files. The system library is
+# loaded only by libpulse0. The Python "soundfile" package uses its own bundled
+# copy, which the service gives FFmpeg's output, never the upload itself.
+CVE-2026-37555 exp:2027-02-23
 
-# CVE-2026-58049 - ffmpeg family (ffmpeg, libavcodec-extra/61, libavdevice61,
-# libavfilter10, libavformat61, libavutil59, libpostproc58, libswresample5,
-# libswscale8) - memory corruption via crafted RASC video stream
-# Severity: HIGH
-# Risk Assessment: MEDIUM - unlike the rest of this baseline, ffmpeg IS in the
-# application request path (user-uploaded media is passed to ffmpeg/ffprobe).
-# Justification:
-#   - No fixed Debian package exists; nothing to upgrade to
-#   - RASC is an obscure screen-capture codec; mainstream audio/video uploads
-#     do not exercise the vulnerable demuxer path, but a crafted upload could
-#   - ffmpeg runs as a short-lived subprocess as non-root appuser inside the
-#     container; blast radius is the worker container, not the host
-#   - ADR-003 adds hard per-job subprocess timeouts, bounding hung exploits
-#   - Mitigation candidate at reassess time: restrict ffmpeg demuxers to the
-#     formats the API actually accepts (input format allowlist)
-# Review Date: 2026-07-02
-# Next Review: 2026-08-31 (elevate priority; request-path exposure)
-CVE-2026-58049
+# libsystemd0 and libudev1. Privilege escalation in systemd-homed, which is not
+# installed.
+CVE-2026-16742 exp:2027-02-23
 
-# CVE-2026-41992 - gzip global buffer overflow in LZH decompression
-# Severity: HIGH
-# Risk Assessment: LOW - the application never invokes gzip on untrusted
-# input; the binary ships in the base image for packaging tooling only.
-# Review Date: 2026-07-02 / Next Review: 2026-08-31
-CVE-2026-41992
+# libtiff6. The flaw is in the tiffcrop program, which is not installed.
+CVE-2026-52490 exp:2027-02-23
 
-# CVE-2026-54369 (libacl1), CVE-2026-54371 (libattr1) - symlink traversal
-# local privilege escalation via libacl functions / getfattr
-# Severity: HIGH
-# Risk Assessment: LOW - local-privilege-escalation class; the container runs
-# a single non-root user (appuser) with no untrusted local users and no
-# setuid tooling in the request path.
-# Review Date: 2026-07-02 / Next Review: 2026-08-31
-CVE-2026-54369
-CVE-2026-54371
-
-# CVE-2026-56208, CVE-2026-56209, CVE-2026-56210, CVE-2026-56211 - libaom3
-# AV1 ENCODER bugs (first-pass stats buffer, SVC layer context, layer-id ctrl)
-# Severity: HIGH
-# Risk Assessment: LOW - all four are in AV1 encoding paths; this service
-# converts uploads to WAV/PCM audio and never encodes AV1 video, so the
-# vulnerable encoder code is not exercised. libaom is a transitive dep of
-# libavcodec-extra.
-# Review Date: 2026-07-02 / Next Review: 2026-08-31
-CVE-2026-56208
-CVE-2026-56209
-CVE-2026-56210
-CVE-2026-56211
-
-# CVE-2026-58016 (CRITICAL), CVE-2026-58014, CVE-2026-58015 - libglib2.0-0t64
-# gdbus introspection integer underflow / gkeyfile off-by-one / gdbus auth
-# path traversal
-# Severity: CRITICAL / HIGH / HIGH
-# Risk Assessment: NEGLIGIBLE - all three are in GLib's D-Bus and keyfile
-# code; this headless container runs no D-Bus daemon and no code parses
-# keyfiles or GDBus XML. GLib is present only as a transitive C dependency
-# of the ffmpeg codec stack (same analysis as the existing CVE-2025-13601
-# glib entry above).
-# Review Date: 2026-07-02 / Next Review: 2026-08-31
-CVE-2026-58016
-CVE-2026-58014
-CVE-2026-58015
-
-# CVE-2026-58050 - libssh2-1t64 heap buffer overflow in publickey attribute
-# allocation
-# Severity: HIGH
-# Risk Assessment: LOW - libssh2 is linked by curl; the application makes no
-# SSH connections. curl is used only for the localhost healthcheck and
-# image-build downloads (existing baseline rationale).
-# Review Date: 2026-07-02 / Next Review: 2026-08-31
-CVE-2026-58050
-
-# CVE-2026-12912 - libtiff6 heap overflow via crafted PixarLog TIFF
-# Severity: HIGH
-# Risk Assessment: LOW - the service processes audio/video media only; no
-# code path decodes TIFF images. libtiff is a transitive dep of the ffmpeg
-# codec extras.
-# Review Date: 2026-07-02 / Next Review: 2026-08-31
-CVE-2026-12912
+# perl-base. Memory exhaustion in Archive::Tar, which perl-base does not include.
+CVE-2026-9538 exp:2027-02-23
