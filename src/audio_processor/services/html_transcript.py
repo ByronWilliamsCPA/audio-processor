@@ -32,7 +32,7 @@ if TYPE_CHECKING:
 
     from audio_processor.core.models import ArtifactContext, TranscriptionResult
     from audio_processor.services.review import ReviewReport, ReviewWindow
-    from audio_processor.services.turns import SpeakerLabels, Turn
+    from audio_processor.services.turns import Piece, SpeakerLabels, Turn
 
 # Contrast on white, enforced by tests: #1a1a1a 17.4:1, #3d3d3d 10.9:1,
 # #0b4f9c 8.0:1, #6b3500 9.8:1, and #767676 4.5:1 for borders.
@@ -253,7 +253,7 @@ def _runs(turn: Turn, marked: frozenset[tuple[str, int | None]]) -> tuple[_Run, 
         tuple[_Run, ...]: Runs in reading order.
     """
     flagged = {identifier for identifier, _ in marked}
-    runs: list[_Run] = []
+    groups: list[tuple[bool, list[Piece]]] = []
     for utterance in turn.utterances:
         pieces = utterance_pieces(utterance)
         # A flagged word with no place in the text marks its whole utterance,
@@ -266,16 +266,28 @@ def _runs(turn: Turn, marked: frozenset[tuple[str, int | None]]) -> tuple[_Run, 
                 piece.word_index is not None
                 and (utterance.id, piece.word_index) in marked
             )
-            gap = "" if piece.joined else "\n"
-            if not runs:
-                runs.append(_Run(piece.text, check))
-            elif runs[-1].check == check:
-                text = f"{runs[-1].text}{'' if piece.joined else ' '}{piece.text}"
-                runs[-1] = _Run(text, check)
+            if groups and groups[-1][0] == check:
+                groups[-1][1].append(piece)
             else:
-                runs[-1] = _Run(runs[-1].text, runs[-1].check, gap)
-                runs.append(_Run(piece.text, check))
-    return tuple(runs)
+                groups.append((check, [piece]))
+    gaps = ["" if pieces[0].joined else "\n" for _, pieces in groups[1:]]
+    return tuple(
+        _Run(_written(pieces), check, gap)
+        for (check, pieces), gap in zip(groups, [*gaps, ""], strict=True)
+    )
+
+
+def _written(pieces: Sequence[Piece]) -> str:
+    """Put pieces back together as the text writes them.
+
+    Args:
+        pieces (Sequence[Piece]): Pieces in reading order.
+
+    Returns:
+        str: The text.
+    """
+    first, *rest = pieces
+    return first.text + "".join(f"{'' if p.joined else ' '}{p.text}" for p in rest)
 
 
 def _sections(
