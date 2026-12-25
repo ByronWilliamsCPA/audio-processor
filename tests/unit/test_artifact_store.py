@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import stat
 import subprocess
 import sys
@@ -24,8 +25,9 @@ def test_written_files_are_found_and_owner_only(tmp_path: Path) -> None:
     path = store.path("job-1", "transcript.txt")
     assert path == tmp_path / "artifacts" / "job-1" / "transcript.txt"
     assert path.read_text(encoding="utf-8") == "Héllo\n"
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
-    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    if os.name == "posix":  # Windows has no file modes to check.
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
     assert store.raw_dir("job-1") == path.parent / "raw"
     assert sorted(p.name for p in path.parent.iterdir()) == [
         "review.json",

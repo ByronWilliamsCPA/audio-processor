@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import stat
 import subprocess
 import sys
@@ -93,8 +94,9 @@ def test_files_are_private_and_no_temporary_file_remains(store):
     files = list(store.directory.iterdir())
 
     assert len(files) == 3
-    assert {stat.S_IMODE(path.stat().st_mode) for path in files} == {0o600}
-    assert stat.S_IMODE(store.directory.stat().st_mode) == 0o700
+    if os.name == "posix":  # Windows has no file modes to check.
+        assert {stat.S_IMODE(path.stat().st_mode) for path in files} == {0o600}
+        assert stat.S_IMODE(store.directory.stat().st_mode) == 0o700
 
 
 def test_nothing_saved(store):
@@ -181,6 +183,9 @@ def test_a_call_can_be_claimed_once(store):
     assert store.begin_call("deepgram", "third") is True
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="needs RLIMIT_FSIZE to make the write fail"
+)
 def test_a_marker_that_cannot_be_written_is_not_left_behind(store):
     """On a full disk nothing is sent, so nothing may block a later attempt."""
     script = textwrap.dedent(

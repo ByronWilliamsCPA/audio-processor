@@ -74,6 +74,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The test suite runs on Windows again. It had assumed POSIX file modes. On Windows, files that an abandoned vendor
+  call still has open are removed by the periodic sweep and not at once
 - Audio tracks that start late, have gaps or change format part way through no longer shift timestamps
 - WebM recordings with no stated duration are accepted
 - Unreadable uploads return HTTP 400 instead of 500, without server paths or FFmpeg output
