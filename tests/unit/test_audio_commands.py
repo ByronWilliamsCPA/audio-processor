@@ -143,9 +143,10 @@ def test_failed_conversion_leaves_no_file(
 ) -> None:
     monkeypatch.setattr(audio_converter.subprocess, "run", tools)
     work = _prepare_dir(tmp_path)
+    converter = AudioConverter(temp_dir=str(work))
 
     with pytest.raises(AudioProcessorError, match=message) as caught:
-        AudioConverter(temp_dir=str(work)).prepare(source)
+        converter.prepare(source)
 
     assert "/srv/x" not in str(caught.value)
     assert list(work.iterdir()) == []
@@ -162,6 +163,7 @@ def test_missing_ffmpeg_is_named(
         return tools(command, **options)
 
     monkeypatch.setattr(audio_converter.subprocess, "run", run)
+    converter = AudioConverter(temp_dir=str(_prepare_dir(tmp_path)))
 
     with pytest.raises(AudioProcessorError, match="FFmpeg not found"):
-        AudioConverter(temp_dir=str(_prepare_dir(tmp_path))).prepare(source)
+        converter.prepare(source)

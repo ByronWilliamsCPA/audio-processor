@@ -94,6 +94,9 @@ _UNREADABLE_FILE: Final = (
 )
 # Difference between source and prepared duration that is worth a warning.
 _DURATION_WARNING_SECONDS: Final = 0.5
+# The first audio stream of the input: the one that is decoded, placed on the
+# timeline and measured.
+_FIRST_AUDIO_STREAM: Final = "0:a:0"
 
 
 @dataclass(frozen=True)
@@ -541,7 +544,7 @@ class AudioConverter:
                 "-i",
                 _file_argument(source),
                 "-map",
-                "0:a:0",
+                _FIRST_AUDIO_STREAM,
                 "-vn",
                 "-sn",
                 "-dn",
@@ -616,7 +619,7 @@ class AudioConverter:
                 "-i",
                 _file_argument(decoded),
                 "-map",
-                "0:a:0",
+                _FIRST_AUDIO_STREAM,
                 "-af",
                 "aresample=async=1:first_pts=0",
                 "-c:a",
@@ -670,7 +673,7 @@ class AudioConverter:
                 "-i",
                 _file_argument(file_path),
                 "-map",
-                "0:a:0",
+                _FIRST_AUDIO_STREAM,
                 "-c",
                 "copy",
                 "-f",
