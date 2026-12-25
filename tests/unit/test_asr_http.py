@@ -164,6 +164,18 @@ def test_vendor_code_in_the_message(audio, content, code):
     assert error.message == f"ElevenLabs returned HTTP 400{suffix}"
 
 
+@pytest.mark.parametrize("vendor", support.VENDORS)
+def test_a_redirect_is_not_followed(vendor, audio):
+    # Following it would send the audio, and a custom key header, elsewhere.
+    moved = httpx.Response(307, headers={"Location": "https://elsewhere.example/x"})
+    fake = support.Vendor(moved, support.vendor_ok(vendor))
+
+    error = failure_of(vendor, audio, fake)
+
+    assert error.details["status_code"] == 307
+    assert len(fake.requests) == 1
+
+
 def test_retry_after_is_carried_on_the_error(audio):
     fake = support.Vendor(httpx.Response(429, headers={"Retry-After": "12"}))
 

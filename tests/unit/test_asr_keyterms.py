@@ -88,3 +88,12 @@ def test_a_term_that_is_not_valid_text_is_rejected(term):
     assert error.value.details == {"field": "keyterms"}
     # The error itself must still be sendable in an API response.
     assert json.dumps(error.value.to_dict(), ensure_ascii=False).encode()
+
+
+def test_the_token_limit_is_five_hundred():
+    # Each word of three letters counts as one token; five words per term.
+    at_limit = [f"{i:03d} abc abc abc abc" for i in range(100)]
+
+    assert len(parse_keyterms(at_limit)) == 100
+    with pytest.raises(ValidationError, match="about 501 tokens"):
+        parse_keyterms([*at_limit[:-1], f"{at_limit[-1]}d"])

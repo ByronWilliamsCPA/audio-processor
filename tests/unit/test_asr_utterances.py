@@ -42,6 +42,13 @@ def test_gap_must_exceed_two_seconds():
     assert texts(build_utterances(words)) == ["a b", "c"]
 
 
+def test_the_gap_is_measured_from_the_latest_end():
+    # A short word inside a long one must not open a gap after itself.
+    words = [spoken("long", 0, 10), spoken("in", 1, 2), spoken("next", 11, 12)]
+
+    assert texts(build_utterances(words)) == ["long in next"]
+
+
 def test_sentence_end_splits_only_after_ten_seconds():
     words = [
         spoken("Short.", 0, 1),

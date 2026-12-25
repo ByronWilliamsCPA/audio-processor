@@ -229,6 +229,15 @@ def test_languages_without_spacing_items_follow_the_vendor_text(text, items):
     assert [w.word for w in result.words] == items
 
 
+def test_no_speakers_when_they_were_not_asked_for():
+    body = {"text": "a", "words": [word("a", 0, 1, speaker="speaker_1")]}
+
+    result = parse(body, ASRRequest(diarize=False))
+
+    assert result.words[0].speaker is None
+    assert result.speakers == ()
+
+
 def test_missing_values_stay_unknown():
     body = {"text": "hi", "words": [{"text": "hi"}]}
 
