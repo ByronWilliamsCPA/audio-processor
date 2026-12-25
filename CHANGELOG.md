@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Audio is prepared as 16 kHz mono FLAC that keeps the source timeline
+- ci: the `Check REUSE Compliance` gate job runs harden-runner in audit mode, after it stopped reporting results
 - Only AAC, ASF/WMA, AVI, FLAC, Matroska/WebM, MOV/MP4/M4A, MP3, Ogg/Opus and WAV input is accepted
 - Silent recordings fail the job and are never sent to the transcription vendor
 - Silence and clipping are measured differently: silence is judged against typical loud frames rather than the single
