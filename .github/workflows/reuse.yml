@@ -50,10 +50,17 @@ jobs:
       - name: Harden runner
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25  # v2.22.1
         with:
-          # audit, not block: on 2026-12-25 this job finished every step but
-          # never reported its result, run after run. It checks out nothing
-          # and only runs an echo, so blocking egress protected nothing here.
-          egress-policy: audit
+          # The runner reports its result to *.actions.githubusercontent.com.
+          # With no allow list, harden-runner's DNS proxy does not know that
+          # domain, and this job finished every step without ever completing.
+          # #ASSUME: external resources: that is why it hung; not proven.
+          # #VERIFY: this job reports a result on the PR and in the merge queue.
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            github.com:443
+            results-receiver.actions.githubusercontent.com:443
+            *.actions.githubusercontent.com:443
       - name: Aggregate REUSE result
         run: |
           if [ "${{ needs.reuse.result }}" != "success" ]; then
