@@ -250,5 +250,5 @@ yet tried it with a vendor on a recording that long.
 - **Object storage** was not tested. There is no storage code and no access.
 - **Accessibility and subtitles** were not tried with a screen reader or in a browser.
 - **The organisation's shared CI workflows** could not be read.
-- **Our review settings are judgment calls.** Nobody has tested the 10 percent listening budget, the 60 second turn or
+- **Our review settings are judgment calls.** Nobody has tested the 10 minute listening budget, the 60 second turn or
   the 7 second subtitle.

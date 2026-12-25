@@ -38,8 +38,8 @@ The study's code was written for one meeting and one comparison. Its cross-check
 1. **Every output a person reads says it is a machine draft.** This covers the text files, the subtitles and the HTML
    page. The metadata carries a review status, which starts as "machine draft".
 2. **The service writes a review list, `review.json`.** It holds the passages most worth checking, with times.
-   - The size is set by a **listening budget**: the share of the recording a person is asked to check. The default is 10
-     percent. This number is a starting guess and nobody has tested it.
+   - The size is set by a **listening budget**: how many minutes of audio a person is asked to check. The default is 10
+     minutes per transcript (`REVIEW_BUDGET_MINUTES`). This number is a starting guess and nobody has tested it.
    - Words are ranked by the vendor's own confidence, lowest first. Each word is widened by three words on each side,
      and windows less than 2.0 seconds apart are joined. The list stops when the budget is used.
    - Words with no confidence value are not treated as zero.
