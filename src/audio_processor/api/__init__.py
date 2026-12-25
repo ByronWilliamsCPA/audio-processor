@@ -12,16 +12,16 @@ from importlib.metadata import version as _pkg_version
 from typing import TYPE_CHECKING
 
 from fastapi import FastAPI
-from fastapi.responses import JSONResponse
 
+from audio_processor.api.errors import register_error_handlers
 from audio_processor.api.routes import router as audio_router
+from audio_processor.api.upload_guard import UploadGuardMiddleware
 from audio_processor.core.config import settings
-from audio_processor.utils.logging import get_logger
+from audio_processor.jobs.queue import deserialize_job, serialize_job
+from audio_processor.utils.logging import get_logger, setup_logging
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
-
-    from fastapi import Request
 
 logger = get_logger(__name__)
 
@@ -31,7 +31,7 @@ logger = get_logger(__name__)
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Manage application-scoped resources.
 
-    When the Redis job-store backend is configured, opens an ARQ pool and
+    Logging is set up first, so that nothing later can print a credential. When the Redis job-store backend is configured, opens an ARQ pool and
     attaches a shared :class:`RedisJobStore` to ``app.state`` so the API and the
     worker observe the same job state, then enqueues submitted jobs through it.
     For the default in-memory backend this is a no-op (no Redis connection).
@@ -42,6 +42,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     Yields:
         None: Control to the running application.
     """
+    setup_logging(
+        level=settings.log_level,
+        json_logs=settings.json_logs,
+        include_timestamp=settings.include_timestamp,
+    )
     arq_pool = None
     if settings.job_store_backend == "redis":
         from arq import create_pool  # noqa: PLC0415
@@ -49,7 +54,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
         from audio_processor.core.job_store import RedisJobStore  # noqa: PLC0415
 
-        arq_pool = await create_pool(RedisSettings.from_dsn(settings.redis_url))
+        arq_pool = await create_pool(
+            RedisSettings.from_dsn(settings.redis_url),
+            job_serializer=serialize_job,
+            job_deserializer=deserialize_job,
+        )
         app.state.arq_pool = arq_pool
         app.state.job_store = RedisJobStore(arq_pool)
         logger.info("redis_job_store_initialized")
@@ -57,7 +66,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         yield
     finally:
         if arq_pool is not None:
-            await arq_pool.close()
+            await arq_pool.aclose()
             logger.info("redis_job_store_closed")
 
 
@@ -107,6 +116,9 @@ app = FastAPI(
 
 # Include API routes
 app.include_router(audio_router)
+# The key and the size of an upload are checked before its body is read.
+app.add_middleware(UploadGuardMiddleware, path="/api/v1/process")
+register_error_handlers(app)
 
 
 @app.get("/health", tags=["Health"])
@@ -131,42 +143,3 @@ async def root() -> dict[str, str]:
         "version": APP_VERSION,
         "docs": "/docs",
     }
-
-
-@app.exception_handler(Exception)
-async def global_exception_handler(request: Request, exc: Exception) -> JSONResponse:
-    """Global exception handler for unhandled errors.
-
-    Logs the exception with full context and returns a safe, generic error message
-    to avoid exposing internal details in production.
-
-    Args:
-        request (Request): The incoming request.
-        exc (Exception): The exception that was raised.
-
-    Returns:
-        JSONResponse: JSON response with generic error message.
-    """
-    # Log the exception with full context for debugging and monitoring.
-    # This handler runs outside a lexical `except` block (FastAPI calls it
-    # with the exception instance rather than re-raising into one), so
-    # logger.exception()'s implicit sys.exc_info() lookup is not reliable
-    # here; pass the exception explicitly via exc_info instead.
-    logger.error(
-        "unhandled_exception",
-        exc_info=exc,
-        exc_type=type(exc).__name__,
-        exc_message=str(exc),
-        path=str(request.url.path),
-        method=request.method,
-    )
-
-    # Never expose internal exception details in the response
-    # (even in DEBUG mode - use logs/Sentry for debugging)
-    return JSONResponse(
-        status_code=500,
-        content={
-            "error": "Internal server error",
-            "detail": "An unexpected error occurred. Please contact support.",
-        },
-    )

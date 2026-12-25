@@ -1,118 +1,111 @@
-"""Tests for ARQ background job worker."""
+"""The ARQ worker's configuration and lifecycle."""
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock, patch
+import asyncio
+import inspect
+import logging
+import os
+import uuid
+from typing import TYPE_CHECKING
+from unittest.mock import create_autospec
 
 import pytest
+from arq import ArqRedis
+from arq.jobs import Job
+from arq.worker import Worker
 
+from audio_processor.core.config import settings
+from audio_processor.core.job_store import RedisJobStore
 from audio_processor.jobs.audio_tasks import process_audio_job
+from audio_processor.jobs.queue import deserialize_job, serialize_job
 from audio_processor.jobs.worker import (
     WorkerSettings,
     enqueue_task,
     shutdown,
     startup,
 )
+from tests.unit._fake_redis import FakeRedis
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
-class TestWorkerLifecycle:
-    """Tests for worker startup and shutdown hooks."""
+@pytest.mark.asyncio
+async def test_startup_prepares_the_context_and_removes_orphans(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(settings, "audio_temp_dir", str(tmp_path))
+    monkeypatch.setattr(settings, "worker_max_jobs", 3)
+    orphan = tmp_path / f"{uuid.uuid4()}.input.wav"
+    orphan.write_bytes(b"left by a crash")
+    os.utime(orphan, (0, 0))
+    context: dict[str, object] = {"redis": FakeRedis()}
 
-    @pytest.mark.asyncio
-    async def test_startup(self) -> None:
-        """Test startup hook executes without errors."""
-        ctx = {}
+    await startup(context)
 
-        with patch("audio_processor.jobs.worker.logger") as mock_logger:
-            await startup(ctx)
+    assert isinstance(context["job_store"], RedisJobStore)
+    assert context["stage_limiter"].total_tokens == 3  # type: ignore[attr-defined]
+    assert not orphan.exists()
+    assert "worker_starting" in caplog.text
+    assert logging.getLogger("arq").handlers == []
+    repeating = context["housekeeping"]
+    assert isinstance(repeating, asyncio.Task)
+    assert not repeating.done()
 
-            # Should log startup message
-            mock_logger.info.assert_called_once_with("arq_worker_starting")
+    await shutdown(context)
 
-    @pytest.mark.asyncio
-    async def test_shutdown(self) -> None:
-        """Test shutdown hook executes without errors."""
-        ctx = {}
-
-        with patch("audio_processor.jobs.worker.logger") as mock_logger:
-            await shutdown(ctx)
-
-            # Should log shutdown message
-            mock_logger.info.assert_called_once_with("arq_worker_shutting_down")
-
-
-class TestEnqueueTask:
-    """Tests for enqueue_task function."""
-
-    @pytest.mark.asyncio
-    async def test_enqueue_task_success(self) -> None:
-        """Test enqueue_task successfully enqueues job."""
-        mock_redis = AsyncMock()
-        mock_job = MagicMock()
-        mock_job.job_id = "job_123"
-        mock_redis.enqueue_job.return_value = mock_job
-
-        task_name = "process_audio_job"
-        args = ("job-abc", {"input": {"file_path": "/tmp/a.wav"}})
-
-        with patch("audio_processor.jobs.worker.logger"):
-            job_id = await enqueue_task(mock_redis, task_name, *args)
-
-            assert job_id == "job_123"
-            mock_redis.enqueue_job.assert_called_once_with(task_name, *args)
-
-    @pytest.mark.asyncio
-    async def test_enqueue_task_with_kwargs(self) -> None:
-        """Test enqueue_task with keyword arguments."""
-        mock_redis = AsyncMock()
-        mock_job = MagicMock()
-        mock_job.job_id = "job_456"
-        mock_redis.enqueue_job.return_value = mock_job
-
-        task_name = "process_audio_job"
-        kwargs = {"job_id": "job-xyz"}
-
-        with patch("audio_processor.jobs.worker.logger"):
-            job_id = await enqueue_task(mock_redis, task_name, **kwargs)
-
-            assert job_id == "job_456"
-            mock_redis.enqueue_job.assert_called_once_with(task_name, **kwargs)
-
-    @pytest.mark.asyncio
-    async def test_enqueue_task_failure(self) -> None:
-        """Test enqueue_task raises RuntimeError when job fails to enqueue."""
-        mock_redis = AsyncMock()
-        mock_redis.enqueue_job.return_value = None
-
-        task_name = "process_audio_job"
-
-        with (
-            patch("audio_processor.jobs.worker.logger"),
-            pytest.raises(RuntimeError, match="Failed to enqueue task"),
-        ):
-            await enqueue_task(mock_redis, task_name, "job-1", {})
+    assert repeating.cancelled()
 
 
-class TestWorkerSettings:
-    """Tests for WorkerSettings configuration."""
+@pytest.mark.asyncio
+async def test_shutdown_logs(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.INFO):
+        await shutdown({})
 
-    def test_worker_settings_registers_audio_job(self) -> None:
-        """Test WorkerSettings registers the audio-processing task."""
-        assert hasattr(WorkerSettings, "functions")
-        assert process_audio_job in WorkerSettings.functions
+    assert "worker_stopping" in caplog.text
 
-    def test_worker_settings_configuration(self) -> None:
-        """Test WorkerSettings has correct configuration."""
-        assert WorkerSettings.max_jobs == 10
-        assert WorkerSettings.job_timeout == 600  # From settings.job_timeout_seconds
-        assert (
-            WorkerSettings.keep_result == 86400
-        )  # From settings.job_result_ttl_seconds
-        assert WorkerSettings.max_tries == 3
-        assert WorkerSettings.retry_jobs is True
-        assert WorkerSettings.health_check_interval == 60
 
-    def test_worker_settings_lifecycle_hooks(self) -> None:
-        """Test WorkerSettings has lifecycle hooks configured."""
-        assert WorkerSettings.on_startup == startup
-        assert WorkerSettings.on_shutdown == shutdown
+@pytest.mark.asyncio
+async def test_enqueue_passes_arguments_and_the_job_id() -> None:
+    redis = create_autospec(ArqRedis, instance=True)
+    redis.enqueue_job.return_value = Job("job-abc", redis)
+
+    queued = await enqueue_task(
+        redis, "process_audio_job", "job-abc", _job_id="job-abc"
+    )
+
+    assert queued == "job-abc"
+    redis.enqueue_job.assert_called_once_with(
+        "process_audio_job", "job-abc", _job_id="job-abc"
+    )
+
+
+@pytest.mark.asyncio
+async def test_enqueue_raises_when_the_queue_refuses() -> None:
+    redis = create_autospec(ArqRedis, instance=True)
+    redis.enqueue_job.return_value = None
+
+    with pytest.raises(RuntimeError, match="Failed to enqueue task"):
+        await enqueue_task(redis, "process_audio_job", "job-1")
+
+
+def test_every_setting_is_one_arq_reads() -> None:
+    """arq ignores an attribute it does not know, so a typo would be silent."""
+    names = {name for name in vars(WorkerSettings) if not name.startswith("_")}
+
+    assert names <= set(inspect.signature(Worker).parameters)
+    assert process_audio_job in WorkerSettings.functions
+    # The job records its own timeout before the queue's limit cancels it, and
+    # running jobs are waited for when the worker stops.
+    assert WorkerSettings.job_timeout > settings.job_timeout_seconds
+    assert WorkerSettings.job_completion_wait >= settings.job_timeout_seconds
+
+
+def test_jobs_and_failures_travel_as_json() -> None:
+    encoded = serialize_job({"a": ("job-1",), "r": ValueError("boom")})
+
+    assert isinstance(encoded, bytes)
+    assert deserialize_job(encoded) == {"a": ["job-1"], "r": "boom"}

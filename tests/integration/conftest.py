@@ -1,4 +1,4 @@
-"""Fixtures for tests that run the real ffmpeg and ffprobe programs."""
+"""Fixtures for tests that run real programs: ffmpeg, ffprobe and redis-server."""
 
 from __future__ import annotations
 
@@ -7,9 +7,13 @@ import subprocess
 from typing import TYPE_CHECKING
 
 import pytest
+from pydantic import SecretStr
+from redis import Redis
 
 from audio_processor.core.config import settings
 from audio_processor.services.audio_converter import AudioConverter
+from tests.fake_vendor import KEY, FakeVendor
+from tests.integration.job_env import JobEnv, require_media_tools
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -89,3 +93,58 @@ def converter(work_dir: Path) -> AudioConverter:
         AudioConverter: The converter.
     """
     return AudioConverter(temp_dir=str(work_dir))
+
+
+@pytest.fixture
+def vendor() -> Iterator[FakeVendor]:
+    """Run both vendor APIs on localhost.
+
+    Yields:
+        FakeVendor: The server.
+    """
+    server = FakeVendor()
+    yield server
+    server.close()
+
+
+@pytest.fixture
+def job_env(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    work_dir: Path,
+    redis_server_url: str,
+    vendor: FakeVendor,
+) -> JobEnv:
+    """Configure the API and the worker for one end-to-end test.
+
+    Args:
+        tmp_path (Path): Test directory.
+        monkeypatch (pytest.MonkeyPatch): Sets the settings.
+        work_dir (Path): Temp directory checked for leftovers.
+        redis_server_url (str): A private, real Redis server.
+        vendor (FakeVendor): The vendor APIs.
+
+    Returns:
+        JobEnv: What the test needs.
+    """
+    require_media_tools()
+    redis = Redis.from_url(redis_server_url)
+    redis.flushdb()
+    redis.close()
+    artifacts = tmp_path / "artifacts"
+    for name, value in {
+        # The store first: enqueueing is only valid with the Redis store.
+        "job_store_backend": "redis",
+        "enqueue_enabled": True,
+        "redis_url": redis_server_url,
+        "artifact_dir": str(artifacts),
+        "auth_required": False,
+        "asr_provider": "deepgram",
+        "asr_keyterms": "",
+        "deepgram_api_key": SecretStr(KEY),
+        "deepgram_base_url": vendor.url,
+        "elevenlabs_api_key": SecretStr(KEY),
+        "elevenlabs_base_url": vendor.url,
+    }.items():
+        monkeypatch.setattr(settings, name, value)
+    return JobEnv(redis_server_url, vendor, work_dir, artifacts)

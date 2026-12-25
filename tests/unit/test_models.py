@@ -18,7 +18,11 @@ from audio_processor.core.models import (
     TranscriptionMetadata,
     TranscriptionResult,
     Utterance,
+    UtteranceKind,
     Word,
+    speaker_id,
+    speaker_label,
+    utterance_id,
 )
 
 
@@ -77,10 +81,10 @@ class TestWord:
             start=0.5,
             end=1.0,
             confidence=0.92,
-            speaker=0,
+            speaker="speaker_0",
             punctuated_word="World!",
         )
-        assert word.speaker == 0
+        assert word.speaker == "speaker_0"
         assert word.punctuated_word == "World!"
 
 
@@ -90,20 +94,23 @@ class TestUtterance:
     def test_utterance_creation(self) -> None:
         """Test basic utterance creation."""
         utterance = Utterance(
-            speaker=0,
+            id="utt-00001",
+            speaker="speaker_0",
             start=0.0,
             end=2.5,
             text="Hello, world!",
             confidence=0.95,
         )
-        assert utterance.speaker == 0
+        assert utterance.speaker == "speaker_0"
+        assert utterance.kind == UtteranceKind.SPEECH
         assert utterance.text == "Hello, world!"
         assert utterance.confidence == 0.95
 
     def test_utterance_duration(self) -> None:
         """Test utterance duration calculation."""
         utterance = Utterance(
-            speaker=1,
+            id="utt-00002",
+            speaker="speaker_1",
             start=1.0,
             end=3.5,
             text="Test",
@@ -118,15 +125,35 @@ class TestSpeaker:
     def test_speaker_creation(self) -> None:
         """Test speaker creation."""
         speaker = Speaker(
-            id=0,
+            id="speaker_0",
             label="Speaker 1",
             total_duration=30.0,
             utterance_count=5,
         )
-        assert speaker.id == 0
+        assert speaker.id == "speaker_0"
         assert speaker.label == "Speaker 1"
         assert speaker.total_duration == 30.0
         assert speaker.utterance_count == 5
+
+
+class TestIdentifiers:
+    """Tests for speaker and utterance identifiers."""
+
+    def test_speaker_identifier_round_trips_to_label(self) -> None:
+        """Vendor speaker 0 is shown to readers as Speaker 1."""
+        assert speaker_id(0) == "speaker_0"
+        assert speaker_label("speaker_0") == "Speaker 1"
+        assert speaker_label("speaker_11") == "Speaker 12"
+
+    def test_unrecognised_identifier_is_shown_unchanged(self) -> None:
+        """A vendor identifier in another form is not renumbered."""
+        assert speaker_label("agent") == "agent"
+        assert speaker_label("speaker_a") == "speaker_a"
+
+    def test_utterance_identifiers_sort_in_time_order(self) -> None:
+        """Zero padding keeps identifiers sortable."""
+        assert utterance_id(1) == "utt-00001"
+        assert utterance_id(9) < utterance_id(10)
 
 
 class TestAudioQualityMetrics:
@@ -178,16 +205,19 @@ class TestTranscriptionMetadata:
             word_count=150,
             confidence_mean=0.92,
             confidence_min=0.75,
-            model="nova-2",
+            provider="deepgram",
+            model="nova-3",
             language="en",
         )
         assert metadata.duration_seconds == 60.0
         assert metadata.word_count == 150
-        assert metadata.model == "nova-2"
+        assert metadata.model == "nova-3"
 
     def test_metadata_with_cost(self) -> None:
         """Test metadata with cost information."""
         metadata = TranscriptionMetadata(
+            provider="deepgram",
+            model="nova-3",
             duration_seconds=3600.0,
             word_count=5000,
             confidence_mean=0.9,
@@ -207,6 +237,8 @@ class TestTranscriptionResult:
         result = TranscriptionResult(
             transcript="Hello, world!",
             metadata=TranscriptionMetadata(
+                provider="deepgram",
+                model="nova-3",
                 duration_seconds=1.0,
                 word_count=2,
                 confidence_mean=0.95,
@@ -231,7 +263,8 @@ class TestAudioJobInput:
         )
         assert job_input.file_path == "/tmp/audio.wav"
         assert job_input.enable_diarization is True
-        assert job_input.enable_summarization is True
+        assert job_input.enable_summarization is False
+        assert job_input.keyterms == ()
         assert job_input.language == "en"
 
 

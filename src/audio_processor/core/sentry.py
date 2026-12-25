@@ -27,6 +27,8 @@ import logging
 import os
 from typing import TYPE_CHECKING
 
+from audio_processor.utils.logging import get_logger
+
 if TYPE_CHECKING:
     from typing import Any
 
@@ -39,7 +41,7 @@ if TYPE_CHECKING:
     # Type for extra context data passed to Sentry
     SentryExtra = dict[str, str | int | float | bool | None]
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 def init_sentry(
@@ -128,9 +130,9 @@ def init_sentry(
 
     logger.info(
         "sentry_initialized",
-        environment=environment,  # type: ignore[call-arg]
-        release=release,  # type: ignore[call-arg]
-        traces_sample_rate=traces_sample_rate,  # type: ignore[call-arg]
+        environment=environment,
+        release=release,
+        traces_sample_rate=traces_sample_rate,
     )
 
 

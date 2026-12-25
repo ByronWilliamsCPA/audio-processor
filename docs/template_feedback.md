@@ -740,6 +740,26 @@ had passed.
 - `{{cookiecutter.project_slug}}/.github/workflows/reuse.yml`
 - `{{cookiecutter.project_slug}}/.github/workflows/ci.yml`
 
+### Logging setup is never called, and its tracebacks can print secrets
+
+- **Priority**: High
+- **Category**: Security
+- **Discovered**: 2026-12-25
+
+**Issue**: The generated `utils/logging.py` defines `setup_logging`, but neither the API nor the worker calls it. Its
+rich tracebacks can print local variables, which include API keys, and standard library loggers are called with
+structlog keyword arguments, which raises once logging is turned on.
+
+**Context**: Turning on INFO logging made every upload fail, and a failed settings check printed a client API key.
+
+**Suggested Fix**: Call the setup function from each entry point, turn local variables off in tracebacks, redact every
+record, set `hide_input_in_errors=True` on the settings model, and add a test that starts the app at INFO level.
+
+**Affected Files**:
+
+- `{{cookiecutter.project_slug}}/src/{{cookiecutter.project_slug}}/utils/logging.py`
+- `{{cookiecutter.project_slug}}/src/{{cookiecutter.project_slug}}/core/config.py`
+
 ---
 
 ## Submitting Feedback

@@ -6,10 +6,12 @@ Pydantic-settings handles the parsing and validation.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 import platformdirs
-from pydantic import Field, SecretStr, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -17,15 +19,23 @@ class Settings(BaseSettings):
     """Configuration settings for the application.
 
     Settings are loaded from environment variables. Audio processing settings
-    include Deepgram API configuration, Redis for job queue, and audio
-    preprocessing parameters. Each field is documented via its ``Field``
+    include speech-to-text vendors, Redis for the job queue, and audio
+    preparation parameters. Each field is documented via its ``Field``
     description; see the field definitions below for details.
     """
 
     model_config = SettingsConfigDict(
+        # Read from the working directory if present; the environment wins.
+        env_file=".env",
+        env_file_encoding="utf-8",
         env_prefix="",  # No prefix - use exact env var names
         case_sensitive=False,
         extra="ignore",
+        # #CRITICAL: security: a failed check names no input. The input is every
+        # setting read, API keys included, and an uncaught error at startup
+        # prints it before logging and its redaction are set up.
+        # #VERIFY: tests/unit/test_config_errors.py.
+        hide_input_in_errors=True,
     )
 
     # ==========================================================================
@@ -37,35 +47,73 @@ class Settings(BaseSettings):
     environment: Literal["development", "staging", "production"] = "development"
 
     # ==========================================================================
-    # Deepgram API Configuration
+    # Speech-to-text Configuration
     # ==========================================================================
+    asr_provider: Literal["deepgram", "elevenlabs"] = Field(
+        default="deepgram",
+        description="Vendor used when a request does not name one",
+    )
+    asr_language: str = Field(
+        default="en",
+        description="Language assumed when a request does not give one",
+    )
+    asr_keyterms: str = Field(
+        default="",
+        description="Comma-separated names and terms sent with every request",
+    )
+    asr_timeout_seconds: float = Field(
+        default=900.0,
+        gt=0,
+        description="Longest wait for one vendor response, in seconds",
+    )
+    asr_max_attempts: int = Field(
+        default=3,
+        ge=1,
+        le=5,
+        description="Attempts for errors that cannot have been billed",
+    )
     deepgram_api_key: SecretStr | None = Field(
         default=None,
-        description="Deepgram API key for transcription services",
+        description="Deepgram API key",
+    )
+    deepgram_base_url: str = Field(
+        default="https://api.deepgram.com",
+        description="Deepgram API origin",
     )
     deepgram_model: str = Field(
-        default="nova-2",
-        description="Deepgram model to use (nova-2, nova, enhanced, base)",
+        default="nova-3",
+        description="Deepgram model",
     )
-    deepgram_diarize: bool = Field(
+    deepgram_mip_opt_out: bool = Field(
         default=True,
-        description="Enable speaker diarization",
+        description="Opt out of Deepgram's model improvement program",
     )
-    deepgram_smart_format: bool = Field(
-        default=True,
-        description="Enable smart formatting (punctuation, casing)",
+    elevenlabs_api_key: SecretStr | None = Field(
+        default=None,
+        description="ElevenLabs API key",
     )
-    deepgram_summarize: bool = Field(
-        default=True,
-        description="Enable AI summarization",
+    elevenlabs_base_url: str = Field(
+        default="https://api.elevenlabs.io",
+        description="ElevenLabs API origin",
     )
-    deepgram_language: str = Field(
-        default="en",
-        description="Default language for transcription",
+    elevenlabs_model: str = Field(
+        default="scribe_v3",
+        description="ElevenLabs speech-to-text model",
     )
-    deepgram_timeout_seconds: int = Field(
-        default=300,
-        description="Timeout for Deepgram API calls in seconds",
+
+    # ==========================================================================
+    # Output Configuration
+    # ==========================================================================
+    artifact_dir: str = Field(
+        default_factory=lambda: str(
+            Path(platformdirs.user_data_dir("audio_processor")) / "artifacts"
+        ),
+        description="Directory holding saved vendor responses and output files",
+    )
+    review_budget_minutes: float = Field(
+        default=10.0,
+        ge=0.0,
+        description="Listening time the review queue of each transcript targets",
     )
 
     # ==========================================================================
@@ -137,13 +185,24 @@ class Settings(BaseSettings):
     # ==========================================================================
     job_max_retries: int = Field(
         default=3,
-        ge=0,
+        ge=1,
         le=10,
-        description="Maximum retry attempts for failed jobs",
+        description=(
+            "Most times one job is run: redelivery after a stopped worker, and "
+            "retries after vendor errors that cannot have been billed. Input and "
+            "time-limit failures are never retried."
+        ),
     )
     job_timeout_seconds: int = Field(
-        default=600,
-        description="Job processing timeout in seconds",
+        default=1800,
+        gt=0,
+        description="Processing time budget of one job, in seconds",
+    )
+    worker_max_jobs: int = Field(
+        default=2,
+        ge=1,
+        le=32,
+        description="Jobs one worker process runs at the same time",
     )
     job_result_ttl_seconds: int = Field(
         default=86400,
@@ -204,6 +263,55 @@ class Settings(BaseSettings):
         ge=1,
         description="Length of the rate-limit window in seconds",
     )
+
+    @field_validator("deepgram_api_key", "elevenlabs_api_key", mode="before")
+    @classmethod
+    def _blank_key_is_unset(cls, value: object) -> object:
+        """Treat an empty or whitespace-only API key as not configured.
+
+        Args:
+            value (object): Raw value from the environment or caller.
+
+        Returns:
+            object: None for a blank string, otherwise the value unchanged.
+        """
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("redis_url")
+    @classmethod
+    def _check_redis_url(cls, value: str) -> str:
+        """Refuse a URL that would later fail with the password in the message.
+
+        Args:
+            value (str): Configured Redis URL.
+
+        Returns:
+            str: The value unchanged.
+
+        Raises:
+            ValueError: If the URL cannot be split as written.
+        """
+        # #CRITICAL: security: an unencoded "/", "#", "?" or "[" in a password
+        # splits the URL in the wrong place, and the queue library's error then
+        # quotes a piece of the password as a port or database number.
+        # #VERIFY: tests/unit/test_config_errors.py.
+        try:
+            parts = urlsplit(value)
+            split_wrong = False
+            if parts.scheme != "unix":
+                _ = parts.port, int(parts.path.lstrip("/") or 0)
+                split_wrong = "@" in parts.query + parts.fragment
+        except ValueError:
+            split_wrong = True
+        if split_wrong:
+            msg = (
+                "REDIS_URL cannot be read; percent-encode reserved characters "
+                "such as # ? / [ in the password"
+            )
+            raise ValueError(msg)
+        return value
 
     @property
     def max_file_size_bytes(self) -> int:

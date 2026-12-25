@@ -1,361 +1,439 @@
-"""Audio processing background tasks.
+"""The queued job: run the stages in order and keep the job record true.
 
-This module defines the ARQ tasks for processing audio files:
-- Audio conversion/extraction
-- Quality assessment
-- Transcription via Deepgram
-- Result storage
+One job is prepare, assess, silence gate, transcribe, write outputs. The rules
+(ADR-003, ADR-004):
+
+* Every status change is a guarded transition, so a job already declared
+  finished is never brought back.
+* Each attempt has one time budget. A job that runs out of it ends as failed.
+* Only this module asks the queue to retry, and only after a vendor error that
+  cannot have been billed. A stopped worker's job is run again by the queue;
+  a response saved by the earlier run is used instead of a second paid call.
+* Prepared audio is deleted at the end of every attempt, and the upload once
+  the job is finished.
 """
 
 from __future__ import annotations
 
+import asyncio
+import threading
+import traceback
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Final, TypeVar, cast
 
 import anyio
+import anyio.to_thread
+import structlog
+from arq.worker import Retry
 
+from audio_processor.asr.base import ASRRequest
+from audio_processor.asr.factory import create_provider
+from audio_processor.core.artifact_store import ArtifactStore
+from audio_processor.core.config import settings
 from audio_processor.core.exceptions import (
     AudioProcessorError,
-    ConfigurationError,
+    ErrorCode,
+    JobTimeoutError,
+    ProjectBaseError,
     TranscriptionError,
-    ValidationError,
 )
+from audio_processor.core.failures import describe_failure
+from audio_processor.core.job_files import remove_job_files, remove_work_dir
 from audio_processor.core.job_store import RedisJobStore
-from audio_processor.core.models import JobStatus
-from audio_processor.services.audio_converter import AudioConverter
-from audio_processor.services.quality_assessor import QualityAssessor, is_silent
+from audio_processor.core.models import (
+    NON_TERMINAL_STATUSES,
+    TERMINAL_STATUSES,
+    ArtifactContext,
+    AudioJobInput,
+    JobStatus,
+)
+from audio_processor.jobs.deadline import StageDeadline
+from audio_processor.jobs.pipeline import (
+    assess_audio,
+    prepare_audio,
+    summarize_job,
+    transcribe,
+    write_outputs,
+)
 from audio_processor.utils.logging import get_logger
 
 if TYPE_CHECKING:
-    from arq.connections import ArqRedis
+    from collections.abc import Callable
 
+    from redis.asyncio import Redis
+
+    from audio_processor.core.job_store import JobStore
     from audio_processor.core.models import TranscriptionResult
 
 logger = get_logger(__name__)
 
-# Type alias for ARQ job context
-JobContext = dict[str, object]
+_T = TypeVar("_T")
+
+_FIRST_RETRY_DEFER_SECONDS: Final = 10
+_MAX_RETRY_DEFER_SECONDS: Final = 300
+
+_ATTEMPTS_EXHAUSTED: Final = "The worker stopped and the job has no attempts left"
+# A job's saved vendor data is per job, so there is nothing to clear: the way to
+# get a transcript is a new job, and that is a new billed call.
+_AFTER_UNKNOWN_OUTCOME: Final = (
+    " The saved vendor data is kept in the job's raw response folder for an"
+    " operator to check. Submitting the file again starts a new job, which is"
+    " billed again."
+)
 
 
-def _progress(
-    stage: str,
-    percent: int,
-    message: str,
-    *,
-    started: bool = False,
-) -> dict[str, object]:
-    """Build a job progress payload with a current timestamp.
-
-    Args:
-        stage (str): Machine-readable pipeline stage name.
-        percent (int): Percent complete (0-100).
-        message (str): Human-readable status message.
-        started (bool): Whether to include a ``started_at`` timestamp (first stage).
-
-    Returns:
-        dict[str, object]: Progress dictionary suitable for the job store.
-    """
-    now = datetime.now(UTC).isoformat()
-    payload: dict[str, object] = {
-        "stage": stage,
-        "percent_complete": percent,
-        "message": message,
-        "updated_at": now,
-    }
-    if started:
-        payload["started_at"] = now
-    return payload
+class _SupersededError(Exception):
+    """The job was finished by another writer while this attempt ran."""
 
 
-def _transcribe(
-    converted_path: Path,
-    input_data: dict[str, Any],  # pyright: ignore[reportExplicitAny]
-    job_id: str,
-) -> TranscriptionResult | None:
-    """Transcribe audio via Deepgram, tolerating a missing API key.
+def _now() -> str:
+    """Return the current time as an ISO-8601 string in UTC."""
+    return datetime.now(UTC).isoformat()
+
+
+class _Attempt:
+    """One run of one job.
 
     Args:
-        converted_path (Path): Path to the ASR-ready audio file.
-        input_data (dict[str, Any]): Job input options (diarization/summarization/language).
-        job_id (str): Job identifier (for logging).
-
-    Returns:
-        TranscriptionResult | None: The transcription result, or ``None`` if Deepgram is not configured.
+        ctx (dict[str, object]): Context the queue passes to a job.
+        job_id (str): Job identifier.
     """
-    # Imported lazily to avoid importing the optional 'audio' extra at module
-    # load and to surface a missing API key as a catchable ConfigurationError.
-    from audio_processor.services.deepgram_client import (  # noqa: PLC0415
-        DeepgramTranscriptionClient,
-    )
 
-    try:
-        client = DeepgramTranscriptionClient()
-        return client.transcribe(
-            converted_path,
-            enable_diarization=input_data.get("enable_diarization", True),
-            enable_summarization=input_data.get("enable_summarization", True),
-            language=input_data.get("language", "en"),
+    def __init__(self, ctx: dict[str, object], job_id: str) -> None:
+        self.job_id: str = job_id
+        store = cast("JobStore | None", ctx.get("job_store"))
+        self.store: JobStore = (
+            RedisJobStore(cast("Redis", ctx["redis"])) if store is None else store
         )
-    except ConfigurationError as e:
-        logger.warning("deepgram_not_configured", job_id=job_id, error=str(e))
-        return None
-
-
-def _build_transcription_payload(result: TranscriptionResult) -> dict[str, object]:
-    """Serialize a transcription result into the job result payload.
-
-    Args:
-        result (TranscriptionResult): The transcription result.
-
-    Returns:
-        dict[str, object]: JSON-serializable transcription summary.
-    """
-    return {
-        "transcript": result.transcript,
-        "summary": result.summary,
-        "speaker_count": len(result.speakers),
-        "word_count": result.metadata.word_count,
-        "duration_ms": int(result.metadata.duration_seconds * 1000),
-        "duration_seconds": result.metadata.duration_seconds,
-        "confidence_mean": result.metadata.confidence_mean,
-        "cost_usd": str(result.metadata.cost_usd),
-        "language": result.metadata.language,
-        "speakers": [s.model_dump() for s in result.speakers],
-        "utterances": [u.model_dump() for u in result.utterances],
-    }
-
-
-def _generate_artifacts(
-    result: TranscriptionResult,
-    job_id: str,
-) -> tuple[dict[str, str], str | None]:
-    """Generate transcript artifacts, tolerating any generation failure.
-
-    Artifact generation must never fail an otherwise-successful transcription,
-    so all errors are caught (DOM building / ``json.dumps`` can raise
-    ``TypeError``/``ValueError``/``KeyError``, not just domain errors). The
-    error message is returned so the caller can surface it on the job record.
-
-    Args:
-        result (TranscriptionResult): The transcription result.
-        job_id (str): Job identifier (for logging).
-
-    Returns:
-        tuple[dict[str, str], str | None]: Tuple of (artifacts, error_message). ``error_message`` is ``None`` on
-        success; artifacts is empty when generation failed.
-    """
-    from audio_processor.services.transcript_formatter import (  # noqa: PLC0415
-        ArtifactGenerator,
-    )
-
-    try:
-        artifacts = ArtifactGenerator().generate_all(result)
-    except Exception as e:  # noqa: BLE001 - must not fail a completed transcription
-        logger.warning("artifact_generation_failed", job_id=job_id, error=str(e))
-        return {}, str(e)
-    logger.info("artifacts_generated", job_id=job_id, artifact_count=len(artifacts))
-    return artifacts, None
-
-
-async def process_audio_job(
-    ctx: JobContext,
-    job_id: str,
-    job_data: dict[str, Any],  # pyright: ignore[reportExplicitAny]
-) -> dict[str, object]:
-    """Process an audio file through the transcription pipeline.
-
-    This is the main ARQ task that converts/extracts audio, assesses quality,
-    transcribes via Deepgram, generates artifacts, and stores results. Each
-    stage is delegated to a focused helper; this function orchestrates them and
-    reports progress.
-
-    Args:
-        ctx (JobContext): ARQ context with Redis connection.
-        job_id (str): Unique job identifier.
-        job_data (dict[str, Any]): Job input data including file path and options.
-
-    Returns:
-        dict[str, object]: Dictionary with processing results.
-
-    Raises:
-        ValidationError: If the input file path is missing or unreadable.
-        AudioProcessorError: If processing fails.
-        TranscriptionError: If transcription fails.
-    """
-    redis: ArqRedis = ctx["redis"]  # pyright: ignore[reportAssignmentType]
-
-    logger.info("audio_job_started", job_id=job_id)
-    await _update_job_status(
-        redis,
-        job_id,
-        status=JobStatus.PREPROCESSING,
-        progress=_progress(
-            "preprocessing", 0, "Starting audio preprocessing...", started=True
-        ),
-    )
-
-    try:
-        input_data = job_data.get("input", {})
-        file_path = Path(str(input_data.get("file_path", "")))
-
-        if not await anyio.Path(file_path).exists():
-            # The message reaches the client through the job status: no paths.
-            msg = "Audio file not found"
-            raise ValidationError(msg, field="file_path")  # noqa: TRY301
-
-        converter = AudioConverter()
-        assessor = QualityAssessor()
-
-        # Step 1: Convert/extract audio.
-        await _update_job_status(
-            redis,
-            job_id,
-            progress=_progress("converting", 10, "Converting audio format..."),
+        self.limiter: anyio.CapacityLimiter | None = cast(
+            "anyio.CapacityLimiter | None", ctx.get("stage_limiter")
         )
-        prepared = converter.prepare(file_path)
-        try:
-            # Step 2: Assess audio quality.
-            await _update_job_status(
-                redis,
-                job_id,
-                progress=_progress(
-                    "quality_assessment", 30, "Assessing audio quality..."
-                ),
-            )
-            quality_metrics = assessor.assess(prepared.path)
-            logger.info(
-                "audio_quality_assessed",
-                job_id=job_id,
-                quality_level=quality_metrics.quality_level.value,
-                snr_db=quality_metrics.snr_db,
-            )
-            # Silent audio must never be sent to a billed vendor.
-            if is_silent(quality_metrics):
-                msg = "The recording is silent, so there is nothing to transcribe"
-                raise ValidationError(msg, error_code="QUALITY_TOO_LOW")
+        self.number: int = cast("int", ctx.get("job_try", 1))
+        self.deadline: StageDeadline = StageDeadline(settings.job_timeout_seconds)
+        self.stop: threading.Event = threading.Event()
+        self.temp_dir: Path = Path(settings.audio_temp_dir)
+        self.upload: str | None = None
+        self.stage: str = JobStatus.PREPROCESSING.value
+        self.started_at: str = _now()
 
-            # Step 3: Transcribe.
-            await _update_job_status(
-                redis,
-                job_id,
-                status=JobStatus.TRANSCRIBING,
-                progress=_progress(
-                    "transcribing", 50, "Transcribing audio with Deepgram..."
-                ),
-            )
-            transcription_result = _transcribe(prepared.path, input_data, job_id)
-        finally:
-            prepared.path.unlink(missing_ok=True)
+    def _progress(self, percent: int, message: str) -> dict[str, object]:
+        """Describe how far the job is.
 
-        # Step 4: Post-process.
-        await _update_job_status(
-            redis,
-            job_id,
-            status=JobStatus.POSTPROCESSING,
-            progress=_progress("postprocessing", 85, "Generating output artifacts..."),
-        )
+        Args:
+            percent (int): Share done.
+            message (str): What is happening.
 
-        result: dict[str, object] = {
-            "job_id": job_id,
-            "status": "completed",
-            "quality": quality_metrics.model_dump(),
+        Returns:
+            dict[str, object]: Fields of ``AudioJobProgress``.
+        """
+        return {
+            "stage": self.stage,
+            "percent_complete": percent,
+            "message": message,
+            "started_at": self.started_at,
+            "updated_at": _now(),
         }
 
-        artifacts: dict[str, str] = {}
-        if transcription_result is not None:
-            result["transcription"] = _build_transcription_payload(transcription_result)
-            await _update_job_status(
-                redis,
-                job_id,
-                progress=_progress(
-                    "generating_artifacts", 95, "Generating transcript formats..."
-                ),
-            )
-            artifacts, artifacts_error = _generate_artifacts(
-                transcription_result, job_id
-            )
-            if artifacts_error:
-                result["artifacts_error"] = artifacts_error
-        else:
-            result["transcription"] = None
-            result["warning"] = (
-                "Transcription skipped - Deepgram API key not configured"
-            )
+    async def _move(
+        self, status: JobStatus, percent: int, message: str, **fields: object
+    ) -> None:
+        """Record the next step, unless the job has been finished meanwhile.
 
-        await _update_job_status(
-            redis,
-            job_id,
-            status=JobStatus.COMPLETED,
-            progress=_progress("completed", 100, "Processing complete"),
-            result=result,
-            artifacts=artifacts,
-            completed_at=datetime.now(UTC).isoformat(),
+        Args:
+            status (JobStatus): New state.
+            percent (int): Share done.
+            message (str): What is happening.
+            **fields (object): Other record fields.
+
+        Raises:
+            _SupersededError: If the job is finished or gone.
+        """
+        self.stage = status.value
+        moved = await self.store.transition(
+            self.job_id,
+            from_statuses=NON_TERMINAL_STATUSES,
+            to_status=status.value,
+            progress=self._progress(percent, message),
+            **fields,
+        )
+        if not moved:
+            raise _SupersededError
+
+    async def _stage(self, function: Callable[[], _T]) -> _T:
+        """Run a blocking stage in a thread, within the time budget.
+
+        Args:
+            function (Callable[[], _T]): Stage to run, arguments bound.
+
+        Returns:
+            _T: What the stage returned.
+
+        Raises:
+            JobTimeoutError: If the budget ran out. The thread is left to end by
+                itself.
+            TimeoutError: If the stage itself timed out within the budget.
+        """
+        try:
+            with anyio.fail_after(self.deadline.remaining()):
+                return await anyio.to_thread.run_sync(
+                    function,
+                    abandon_on_cancel=True,
+                    limiter=self.limiter,
+                )
+        except TimeoutError as exc:
+            if not self.deadline.expired:
+                raise
+            raise JobTimeoutError from exc
+
+    async def _read_record(self) -> dict[str, object]:
+        """Read the job's input and remember where its upload is.
+
+        Returns:
+            dict[str, object]: The record's ``input``; empty if there is none.
+        """
+        record = await self.store.get(self.job_id) or {}
+        values = cast("dict[str, object]", record.get("input") or {})
+        upload = values.get("file_path")
+        if isinstance(upload, str):
+            self.upload = upload
+        return values
+
+    async def _pipeline(self) -> None:
+        """Run every stage and record the result."""
+        options = AudioJobInput.model_validate(await self._read_record())
+        # A missing key or unknown vendor fails the job before any audio work.
+        _ = create_provider(settings, options.provider)
+
+        prepared, source_sha256 = await self._stage(
+            partial(
+                prepare_audio,
+                self.temp_dir / options.file_path,
+                self.temp_dir,
+                self.job_id,
+                deadline=self.deadline,
+                stop=self.stop,
+            )
+        )
+        await self._move(JobStatus.PREPROCESSING, 30, "Checking audio quality")
+        quality = await self._stage(partial(assess_audio, prepared.path))
+
+        request = ASRRequest(
+            language=options.language,
+            diarize=options.enable_diarization,
+            summarize=options.enable_summarization,
+            keyterms=options.keyterms,
+        )
+        artifacts = ArtifactStore(Path(settings.artifact_dir))
+        # Before the vendor's response is saved below it: the folders hold the
+        # transcript, so they are made for their owner only.
+        _ = artifacts.make_job_dir(self.job_id)
+        await self._move(JobStatus.TRANSCRIBING, 40, "Transcribing")
+        outcome = await self._stage(
+            partial(
+                transcribe,
+                prepared,
+                request,
+                options.provider,
+                artifacts.raw_dir(self.job_id),
+                deadline=self.deadline,
+                stop=self.stop,
+            )
+        )
+
+        await self._move(JobStatus.POSTPROCESSING, 80, "Writing transcript files")
+        # Seam for the opt-in second-vendor cross-check: a later package sets
+        # this from a second provider's transcript of the same prepared audio.
+        secondary: TranscriptionResult | None = None
+        context = ArtifactContext(
+            job_id=self.job_id,
+            source_filename=options.original_filename,
+            source_sha256=source_sha256,
+            # The audio the response was made from, which a response saved by an
+            # earlier run need not share with the file prepared by this one.
+            audio_sha256=outcome.raw.audio_sha256,
+            audio_duration_seconds=prepared.duration_seconds,
+            quality=quality,
+            keyterms=options.keyterms,
+            review_budget_seconds=settings.review_budget_minutes * 60,
+            secondary_result=secondary,
+        )
+        names = await self._stage(
+            partial(write_outputs, outcome.result, context, artifacts, self.job_id)
+        )
+
+        result = summarize_job(outcome, quality, names)
+        self.stage = JobStatus.COMPLETED.value
+        await self._move(
+            JobStatus.COMPLETED,
+            100,
+            "Processing complete",
+            result=result.model_dump(mode="json"),
+            completed_at=_now(),
         )
         logger.info(
-            "audio_job_completed",
-            job_id=job_id,
-            duration_seconds=quality_metrics.duration_seconds,
-            has_transcription=transcription_result is not None,
+            "job_completed",
+            job_id=self.job_id,
+            provider=result.transcription.provider,
+            words=result.transcription.word_count,
+            speakers=result.transcription.speaker_count,
         )
-        return result  # noqa: TRY300
 
-    except (ValidationError, AudioProcessorError, TranscriptionError) as e:
-        logger.exception("audio_job_failed", job_id=job_id, error=str(e))
-        await _update_job_status(
-            redis,
-            job_id,
-            status=JobStatus.FAILED,
-            error=str(e),
-            completed_at=datetime.now(UTC).isoformat(),
+    async def _fail(self, error: BaseException) -> None:
+        """Record why the job failed.
+
+        Args:
+            error (BaseException): What stopped it.
+        """
+        code, described = describe_failure(error, stage=self.stage)
+        if code is ErrorCode.OUTCOME_UNKNOWN:
+            described += _AFTER_UNKNOWN_OUTCOME
+        frames = (
+            None
+            if isinstance(error, ProjectBaseError)
+            # Frames only: the message of an unexpected error is not ours.
+            else "".join(traceback.format_tb(error.__traceback__))
         )
-        raise
-
-    except Exception as e:
-        logger.exception("audio_job_unexpected_error", job_id=job_id, error=str(e))
-        await _update_job_status(
-            redis,
-            job_id,
-            status=JobStatus.FAILED,
-            error=f"Unexpected error: {e}",
-            completed_at=datetime.now(UTC).isoformat(),
+        logger.warning(
+            "job_failed",
+            job_id=self.job_id,
+            error_code=code.value,
+            stage=self.stage,
+            error_type=type(error).__name__,
+            traceback=frames,
         )
-        msg = f"Processing failed: {e}"
-        raise AudioProcessorError(msg) from e
+        failed_stage = self.stage
+        self.stage = JobStatus.FAILED.value
+        _ = await self.store.transition(
+            self.job_id,
+            from_statuses=NON_TERMINAL_STATUSES,
+            to_status=JobStatus.FAILED.value,
+            error=described,
+            error_code=code.value,
+            completed_at=_now(),
+            progress=self._progress(100, f"Failed while {failed_stage}"),
+        )
+
+    def _retry_delay(self, error: TranscriptionError) -> float | None:
+        """Decide whether the queue should run the job again, and when.
+
+        Args:
+            error (TranscriptionError): The vendor failure.
+
+        Returns:
+            float | None: Seconds to wait, or None to fail the job.
+        """
+        if not error.transient or self.number >= settings.job_max_retries:
+            return None
+        asked: float = getattr(error, "retry_after_seconds", None) or 0
+        if asked > _MAX_RETRY_DEFER_SECONDS:
+            return None
+        backoff = _FIRST_RETRY_DEFER_SECONDS * (1 << (self.number - 1))
+        return max(min(backoff, _MAX_RETRY_DEFER_SECONDS), asked)
+
+    async def _requeue(self, delay: float) -> bool:
+        """Put the job back to wait for another attempt.
+
+        Args:
+            delay (float): Seconds the queue will wait.
+
+        Returns:
+            bool: False if the job was finished meanwhile.
+        """
+        self.stage = JobStatus.QUEUED.value
+        logger.warning("job_will_retry", job_id=self.job_id, delay_seconds=delay)
+        return await self.store.transition(
+            self.job_id,
+            from_statuses=NON_TERMINAL_STATUSES,
+            to_status=JobStatus.QUEUED.value,
+            progress=self._progress(0, "Waiting to retry after a vendor error"),
+        )
+
+    async def _give_up_interrupted(self) -> None:
+        """Fail a job the queue will not run again after this interruption."""
+        code = (
+            ErrorCode.OUTCOME_UNKNOWN
+            if self.stage == JobStatus.TRANSCRIBING.value
+            else ErrorCode.INTERNAL_ERROR
+        )
+        await self._fail(AudioProcessorError(_ATTEMPTS_EXHAUSTED, error_code=code))
+
+    async def _finish(self) -> str:
+        """Delete what this attempt no longer needs.
+
+        Returns:
+            str: The job's status.
+        """
+        self.stop.set()
+        remove_work_dir(self.temp_dir, self.job_id)
+        _ = await self._read_record()
+        record = await self.store.get(self.job_id)
+        status = "missing" if record is None else str(record.get("status"))
+        if record is None or status in TERMINAL_STATUSES:
+            remove_job_files(self.temp_dir, self.job_id, upload=self.upload)
+            ArtifactStore(Path(settings.artifact_dir)).remove_partial_files(self.job_id)
+        return status
+
+    async def run(self) -> str:
+        """Run the attempt.
+
+        Returns:
+            str: The job's status afterwards.
+
+        Raises:
+            Retry: For a vendor error that cannot have been billed, while the
+                job has attempts left.
+            asyncio.CancelledError: When the worker stops.
+        """
+        status = self.stage  # Replaced in the finally block.
+        try:
+            await self._move(
+                JobStatus.PREPROCESSING,
+                10,
+                "Preparing audio",
+                attempt=self.number,
+                max_attempts=settings.job_max_retries,
+                started_at=self.started_at,
+            )
+            await self._pipeline()
+        except _SupersededError:
+            logger.info("job_already_finished", job_id=self.job_id)
+        except asyncio.CancelledError:
+            # The queue runs a cancelled job again, if it has an attempt left.
+            logger.warning("job_interrupted", job_id=self.job_id, stage=self.stage)
+            if self.number >= settings.job_max_retries:
+                with anyio.CancelScope(shield=True):
+                    await self._give_up_interrupted()
+            raise
+        except TranscriptionError as exc:
+            delay = self._retry_delay(exc)
+            if delay is None:
+                await self._fail(exc)
+            elif await self._requeue(delay):
+                raise Retry(defer=delay) from None
+        except Exception as exc:  # noqa: BLE001 - every failure must end the job
+            await self._fail(exc)
+        finally:
+            with anyio.CancelScope(shield=True):
+                status = await self._finish()
+        return status
 
 
-async def _update_job_status(
-    redis: ArqRedis,
-    job_id: str,
-    *,
-    status: JobStatus | None = None,
-    progress: dict[str, object] | None = None,
-    result: dict[str, object] | None = None,
-    artifacts: dict[str, str] | None = None,
-    error: str | None = None,
-    completed_at: str | None = None,
-) -> None:
-    """Update job status in Redis.
+async def process_audio_job(ctx: dict[str, object], job_id: str) -> dict[str, str]:
+    """Process one uploaded recording.
+
+    The job record holds the input; only the id travels through the queue.
 
     Args:
-        redis (ArqRedis): ARQ Redis connection.
+        ctx (dict[str, object]): Context from the queue: ``redis``, ``job_try``
+            and, optionally, ``job_store`` and ``stage_limiter``.
         job_id (str): Job identifier.
-        status (JobStatus | None): New job status.
-        progress (dict[str, object] | None): Progress update.
-        result (dict[str, object] | None): Job result (when completed).
-        artifacts (dict[str, str] | None): Generated artifacts (when completed).
-        error (str | None): Error message (when failed).
-        completed_at (str | None): Completion timestamp.
+
+    Returns:
+        dict[str, str]: The job id and its status.
     """
-    # Delegate to the shared RedisJobStore so the worker and the API use the
-    # same key scheme and serialization (single source of truth for job state).
-    store = RedisJobStore(redis)
-    await store.update(
-        job_id,
-        status=status.value if status else None,
-        progress=progress,
-        result=result,
-        artifacts=artifacts,
-        error=error,
-        completed_at=completed_at,
-    )
+    # Every log line of the job, from any module or stage thread, names it.
+    with structlog.contextvars.bound_contextvars(job_id=job_id):
+        status = await _Attempt(ctx, job_id).run()
+    return {"job_id": job_id, "status": status}

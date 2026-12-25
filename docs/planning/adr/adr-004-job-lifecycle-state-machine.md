@@ -317,3 +317,7 @@ section wins.
   it on every exit, which would have left a retry with nothing to work on. The startup sweep still removes files left
   behind.
 - **The prepared file is FLAC**, so the name `{job_id}.converted.wav` in section 5 no longer applies.
+- **The stale-record check does not only run on read, and it spares queued jobs.** A worker also runs it, and the
+  temp-file sweep, when it starts and every 5 minutes, because a job that nobody reads kept its upload and prepared
+  audio. Neither check fails a job that ARQ still holds. This replaces the rejection of a periodic check under
+  [Alternatives considered](#alternatives-considered).

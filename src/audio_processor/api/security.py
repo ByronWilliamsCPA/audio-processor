@@ -42,16 +42,14 @@ def reset_rate_limits() -> None:
     _RATE_WINDOWS.clear()
 
 
-async def require_api_key(
-    x_api_key: Annotated[str | None, Header(alias=API_KEY_HEADER)] = None,
-) -> None:
-    """Authenticate a request via the ``X-API-Key`` header.
+def check_api_key(x_api_key: str | None) -> None:
+    """Refuse a request whose key is not one of the configured keys.
 
     No-op when ``auth_required`` is false. When enabled, the supplied key is
     compared in constant time against the configured set.
 
     Args:
-        x_api_key (Annotated[str | None, Header(alias=API_KEY_HEADER)]): Value of the ``X-API-Key`` request header, if present.
+        x_api_key (str | None): Value of the ``X-API-Key`` request header.
 
     Raises:
         HTTPException: 500 if auth is required but no keys are configured;
@@ -71,8 +69,11 @@ async def require_api_key(
     # response timing, how many candidate keys were checked before a match.
     matched = False
     if x_api_key is not None:
+        # Compared as bytes: compare_digest refuses text that is not ASCII, and
+        # a header may hold any byte.
+        supplied = x_api_key.encode()
         for key in keys:
-            if hmac.compare_digest(x_api_key, key):
+            if hmac.compare_digest(supplied, key.encode()):
                 matched = True
 
     if not matched:
@@ -83,8 +84,25 @@ async def require_api_key(
         )
 
 
+async def require_api_key(
+    x_api_key: Annotated[str | None, Header(alias=API_KEY_HEADER)] = None,
+) -> None:
+    """Authenticate a request via the ``X-API-Key`` header.
+
+    ``check_api_key`` answers 500 if auth is required but no keys are
+    configured, and 401 if the key is missing or invalid.
+
+    Args:
+        x_api_key (Annotated[str | None, Header(alias=API_KEY_HEADER)]): Value of the ``X-API-Key`` request header, if present.
+    """
+    check_api_key(x_api_key)
+
+
 def _client_identifier(request: Request, x_api_key: str | None) -> str:
     """Derive a rate-limit identifier from the API key or client address.
+
+    A key counts only when authentication checks it. Otherwise any caller could
+    get a new allowance, and spend more, by sending a new header value.
 
     Args:
         request (Request): The incoming request.
@@ -93,7 +111,7 @@ def _client_identifier(request: Request, x_api_key: str | None) -> str:
     Returns:
         str: A stable identifier for the caller.
     """
-    if x_api_key:
+    if x_api_key and settings.auth_required:
         # Bucket per key without holding the raw secret as a map key. The
         # builtin (non-cryptographic) hash is sufficient for an in-process
         # rate-limit bucket id and avoids retaining the key material.

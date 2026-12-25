@@ -55,23 +55,27 @@ _SNR_LIMITS_DB: Final = (-10.0, 60.0)
 # on how much of the recording is speech.
 #
 # A recording with under about a quarter of a second of sound has no 16 such
-# places: the 16th loudest is then the background itself, within 6 dB of the
+# places: the 16th loudest is then the background itself, within 3 dB of the
 # level that nearly every frame reaches (the 5th percentile). The loudest held
 # level is used instead. The percentile runs from the first frame that is not
 # digital silence to the last: padding at either end is not background, but
-# digital silence in the pauses (as noise suppression leaves it) is.
+# digital silence in the pauses (as noise suppression leaves it) is. The margin
+# is that small because quiet speech over noise is only a few dB above the
+# noise: at 6 dB, one thump made such a recording read as silent. Steady white
+# or pink noise and hum stay within 3 dB of themselves.
 #
 # #EDGE: DataIntegrity: level alone cannot tell background noise from speech
 # that hardly rises above it, so in a very noisy recording one short loud thump
-# can still make the speech read as silent.
-# #VERIFY: check real noisy recordings before changing the 6 dB.
+# can still make the speech read as silent, and a very short sound over a
+# background that wanders (a low rumble) is not reported as mostly silent.
+# #VERIFY: check real noisy recordings before changing the 3 dB.
 _SILENCE_FRAME_SECONDS: Final = 0.025
 _SILENCE_SUSTAIN_FRAMES: Final = 5
 _SILENCE_REFERENCE_RANK: Final = 16
 _SILENCE_BELOW_REFERENCE_DB: Final = 40.0
 _SILENCE_FLOOR_RMS: Final = 1e-4
 _BACKGROUND_PERCENTILE: Final = 5
-_ABOVE_BACKGROUND_DB: Final = 6.0
+_ABOVE_BACKGROUND_DB: Final = 3.0
 
 _RMS_FLOOR_DB: Final = -96.0
 _LOW_LEVEL_PEAK: Final = 0.1

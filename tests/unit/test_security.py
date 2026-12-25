@@ -109,8 +109,28 @@ class TestRateLimit:
         assert "Retry-After" in (exc.value.headers or {})
 
     @pytest.mark.asyncio
+    async def test_an_unchecked_key_buys_no_new_allowance(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """With auth off, a made-up key must not reset the budget."""
+        from fastapi import HTTPException
+
+        monkeypatch.setattr(settings, "auth_required", False)
+        monkeypatch.setattr(settings, "rate_limit_enabled", True)
+        monkeypatch.setattr(settings, "rate_limit_requests", 1)
+        monkeypatch.setattr(settings, "rate_limit_window_seconds", 60)
+        reset_rate_limits()
+
+        await rate_limit(_fake_request(), "made-up-1")
+        with pytest.raises(HTTPException) as exc:
+            await rate_limit(_fake_request(), "made-up-2")
+
+        assert exc.value.status_code == 429
+
+    @pytest.mark.asyncio
     async def test_limit_is_per_client(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Separate clients have independent budgets."""
+        """Separate authenticated clients have independent budgets."""
+        monkeypatch.setattr(settings, "auth_required", True)
         monkeypatch.setattr(settings, "rate_limit_enabled", True)
         monkeypatch.setattr(settings, "rate_limit_requests", 1)
         monkeypatch.setattr(settings, "rate_limit_window_seconds", 60)

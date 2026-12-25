@@ -12,6 +12,7 @@ from audio_processor.core.job_store import (
     RedisJobStore,
     job_key,
 )
+from audio_processor.core.models import NON_TERMINAL_STATUSES, TERMINAL_STATUSES
 from tests.unit._fake_redis import FakeRedis
 
 
@@ -124,6 +125,55 @@ class TestInMemoryJobStore:
         assert again["progress"] == {"pct": 10}
 
 
+class TestInMemoryTransition:
+    """A job changes state only from the states the caller allows."""
+
+    @pytest.mark.asyncio
+    async def test_changes_an_allowed_state_and_stamps_it(self) -> None:
+        store = InMemoryJobStore()
+        await store.create("j1", {"status": "queued"})
+
+        changed = await store.transition(
+            "j1",
+            from_statuses=NON_TERMINAL_STATUSES,
+            to_status="preprocessing",
+            attempt=1,
+            error=None,
+        )
+
+        record = await store.get("j1")
+        assert changed
+        assert record is not None
+        assert record["status"] == "preprocessing"
+        assert record["attempt"] == 1
+        assert record["updated_at"]
+        assert "error" not in record
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("finished", sorted(TERMINAL_STATUSES))
+    async def test_a_finished_job_never_changes(self, finished: str) -> None:
+        store = InMemoryJobStore()
+        await store.create("j1", {"status": finished})
+
+        changed = await store.transition(
+            "j1", from_statuses=NON_TERMINAL_STATUSES, to_status="preprocessing"
+        )
+
+        assert not changed
+        assert await store.get("j1") == {"status": finished}
+
+    @pytest.mark.asyncio
+    async def test_a_missing_job_is_not_created(self) -> None:
+        store = InMemoryJobStore()
+
+        changed = await store.transition(
+            "gone", from_statuses=NON_TERMINAL_STATUSES, to_status="failed"
+        )
+
+        assert not changed
+        assert await store.get("gone") is None
+
+
 class TestRedisJobStore:
     """Tests for the Redis-backed job store using a fake connection."""
 
@@ -165,6 +215,8 @@ class TestRedisJobStore:
         await store.create("j1", {"status": "queued", "progress": None})
         await store.update("j1", status="transcribing", progress={"pct": 50})
         record = await store.get("j1")
+        assert record is not None
+        assert record.pop("updated_at")
         assert record == {"status": "transcribing", "progress": {"pct": 50}}
 
     @pytest.mark.asyncio
@@ -173,7 +225,10 @@ class TestRedisJobStore:
         redis = FakeRedis()
         store = RedisJobStore(redis)  # type: ignore[arg-type]
         await store.update("missing", status="failed")
-        assert await store.get("missing") == {"status": "failed"}
+        record = await store.get("missing")
+        assert record is not None
+        assert record.pop("updated_at")
+        assert record == {"status": "failed"}
 
     @pytest.mark.asyncio
     async def test_concurrent_field_updates_do_not_clobber(self) -> None:
@@ -189,7 +244,10 @@ class TestRedisJobStore:
             store.update("j1", status="running"),
             store.update("j1", progress={"pct": 10}),
         )
-        assert await store.get("j1") == {"status": "running", "progress": {"pct": 10}}
+        record = await store.get("j1")
+        assert record is not None
+        assert record.pop("updated_at")
+        assert record == {"status": "running", "progress": {"pct": 10}}
 
     @pytest.mark.asyncio
     async def test_get_raises_on_corrupt_record(self) -> None:

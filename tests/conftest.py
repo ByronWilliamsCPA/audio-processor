@@ -7,9 +7,23 @@ This module provides:
 - Temporary directory management
 """
 
+import os
+import shutil
+import socket
+import subprocess
+import threading
+import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+
+from audio_processor.core.config import Settings, settings
+
+# A developer's .env must not decide what the tests do, nor hand them a real
+# key. Forget anything already read from it.
+Settings.model_config["env_file"] = None
+settings.__init__()
 
 # ============================================================================
 # Test Fixture Paths
@@ -155,3 +169,101 @@ def setup_logging() -> None:
     from audio_processor.utils.logging import setup_logging
 
     setup_logging(level="DEBUG", json_logs=False, include_timestamp=False)
+
+
+# ============================================================================
+# Real Services
+# ============================================================================
+
+
+def require_service(reason: str) -> None:
+    """Skip a test whose real service is missing, or fail where it must run.
+
+    CI sets ``REQUIRE_SERVICES=1`` in the job that installs the services, so a
+    failed installation cannot turn every such test into a silent skip.
+
+    Args:
+        reason (str): What is missing.
+    """
+    if os.environ.get("REQUIRE_SERVICES") == "1":
+        pytest.fail(reason)
+    pytest.skip(reason)
+
+
+def _free_port() -> int:
+    """Ask the system for a port nothing is listening on.
+
+    Returns:
+        int: The port number.
+    """
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+def _answers_ping(port: int) -> bool:
+    """Say whether a Redis server answers on a local port.
+
+    Args:
+        port (int): Port to try.
+
+    Returns:
+        bool: True once it answers PING.
+    """
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=1) as client:
+            client.sendall(b"PING\r\n")
+            return client.recv(16).startswith(b"+PONG")
+    except OSError:
+        return False
+
+
+@pytest.fixture(scope="session")
+def redis_server_url(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Iterator[str]:
+    """Run a private redis-server for this test process.
+
+    Each xdist worker is its own session, so each gets its own server on its
+    own port and tests cannot see each other's keys.
+
+    Args:
+        tmp_path_factory (pytest.TempPathFactory): Makes the server's directory.
+
+    Yields:
+        str: URL of the server.
+    """
+    program = shutil.which("redis-server")
+    if program is None:
+        require_service("redis-server is not installed")
+    directory = tmp_path_factory.mktemp("redis")
+    server: subprocess.Popen[bytes] | None = None
+    port = 0
+    for _ in range(5):  # Another process may take the port first.
+        port = _free_port()
+        server = subprocess.Popen(  # noqa: S603 - fixed arguments
+            [
+                str(program),
+                *("--port", str(port), "--bind", "127.0.0.1"),
+                *("--save", "", "--appendonly", "no", "--dir", str(directory)),
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        deadline = time.monotonic() + 10
+        while server.poll() is None and time.monotonic() < deadline:
+            if _answers_ping(port):
+                break
+            _ = threading.Event().wait(0.02)
+        if server.poll() is None and _answers_ping(port):
+            break
+        server.kill()
+        _ = server.wait()
+        server = None
+    if server is None:
+        pytest.fail("redis-server did not start")
+    try:
+        yield f"redis://127.0.0.1:{port}/0"
+    finally:
+        server.terminate()
+        _ = server.wait(timeout=10)

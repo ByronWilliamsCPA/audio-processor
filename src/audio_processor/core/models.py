@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from decimal import Decimal  # noqa: TC003 - Required at runtime for Pydantic
 from enum import StrEnum
 from pathlib import Path  # noqa: TC003 - Required at runtime for Pydantic
+from typing import Final
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -34,6 +35,15 @@ class JobStatus(StrEnum):
     POSTPROCESSING = "postprocessing"
     COMPLETED = "completed"
     FAILED = "failed"
+
+
+# A job that reaches one of these never changes again.
+TERMINAL_STATUSES: Final[frozenset[str]] = frozenset(
+    {JobStatus.COMPLETED.value, JobStatus.FAILED.value}
+)
+NON_TERMINAL_STATUSES: Final[frozenset[str]] = frozenset(
+    status.value for status in JobStatus if status.value not in TERMINAL_STATUSES
+)
 
 
 class AudioFormat(StrEnum):
@@ -61,6 +71,52 @@ class QualityLevel(StrEnum):
     POOR = "poor"
 
 
+class UtteranceKind(StrEnum):
+    """What an utterance records."""
+
+    SPEECH = "speech"
+    AUDIO_EVENT = "audio_event"
+
+
+def speaker_id(index: int) -> str:
+    """Build the provider-neutral identifier for a diarized speaker.
+
+    Args:
+        index (int): Zero-based speaker number reported by the vendor.
+
+    Returns:
+        str: Identifier such as ``speaker_0``.
+    """
+    return f"speaker_{index}"
+
+
+def speaker_label(identifier: str) -> str:
+    """Turn a speaker identifier into the label shown to readers.
+
+    Args:
+        identifier (str): Identifier such as ``speaker_0``.
+
+    Returns:
+        str: ``Speaker 1`` for ``speaker_0``; other identifiers are unchanged.
+    """
+    prefix, _, number = identifier.rpartition("_")
+    if prefix == "speaker" and number.isdigit():
+        return f"Speaker {int(number) + 1}"
+    return identifier
+
+
+def utterance_id(position: int) -> str:
+    """Build the deterministic identifier of an utterance.
+
+    Args:
+        position (int): One-based position of the utterance in time order.
+
+    Returns:
+        str: Identifier such as ``utt-00001``.
+    """
+    return f"utt-{position:05d}"
+
+
 # =============================================================================
 # Word and Utterance Models
 # =============================================================================
@@ -74,8 +130,8 @@ class Word(BaseModel):
         word (str): The transcribed word text.
         start (float): Start time in seconds.
         end (float): End time in seconds.
-        confidence (float): Confidence score (0.0 to 1.0).
-        speaker (int | None): Speaker identifier (if diarization enabled).
+        confidence (float | None): Vendor confidence (0.0 to 1.0), if reported.
+        speaker (str | None): Speaker identifier, or None when unknown.
         punctuated_word (str | None): Word with punctuation applied.
     """
 
@@ -84,8 +140,8 @@ class Word(BaseModel):
     word: str
     start: float
     end: float
-    confidence: float = Field(ge=0.0, le=1.0)
-    speaker: int | None = None
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    speaker: str | None = None
     punctuated_word: str | None = None
 
 
@@ -94,24 +150,26 @@ class Utterance(BaseModel):
 
     Attributes:
         model_config: Pydantic model configuration.
-        id (str): Unique identifier for this utterance.
-        speaker (int): Speaker identifier.
+        id (str): Deterministic identifier, see ``utterance_id``.
+        speaker (str | None): Speaker identifier, or None when unknown.
         start (float): Start time in seconds.
         end (float): End time in seconds.
         text (str): Full text of the utterance.
-        confidence (float): Average confidence score.
+        confidence (float | None): Average word confidence, if reported.
         words (tuple[Word, ...]): List of words in this utterance.
+        kind (UtteranceKind): Speech, or a non-speech audio event.
     """
 
     model_config = ConfigDict(frozen=True)
 
-    id: str = Field(default_factory=lambda: str(uuid4()))
-    speaker: int
+    id: str
+    speaker: str | None = None
     start: float
     end: float
     text: str
-    confidence: float = Field(ge=0.0, le=1.0)
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     words: tuple[Word, ...] = Field(default_factory=tuple)
+    kind: UtteranceKind = UtteranceKind.SPEECH
 
     @property
     def duration(self) -> float:
@@ -133,7 +191,7 @@ class Speaker(BaseModel):
 
     Attributes:
         model_config: Pydantic model configuration.
-        id (int): Numeric speaker identifier (0-indexed).
+        id (str): Speaker identifier such as ``speaker_0``.
         label (str): Display label (e.g., "Speaker 1").
         total_duration (float): Total speaking time in seconds.
         utterance_count (int): Number of utterances from this speaker.
@@ -141,7 +199,7 @@ class Speaker(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    id: int
+    id: str
     label: str
     total_duration: float = 0.0
     utterance_count: int = 0
@@ -228,8 +286,9 @@ class TranscriptionMetadata(BaseModel):
         model_config: Pydantic model configuration.
         duration_seconds (float): Duration of the audio in seconds.
         word_count (int): Total number of words transcribed.
-        confidence_mean (float): Average confidence across all words.
-        confidence_min (float): Minimum confidence score.
+        confidence_mean (float | None): Average word confidence, if reported.
+        confidence_min (float | None): Lowest word confidence, if reported.
+        provider (str): Speech-to-text vendor, for example ``deepgram``.
         model (str): ASR model used for transcription.
         language (str): Detected or specified language code.
         processing_time_seconds (float | None): Time taken for transcription.
@@ -240,9 +299,10 @@ class TranscriptionMetadata(BaseModel):
 
     duration_seconds: float
     word_count: int
-    confidence_mean: float = Field(ge=0.0, le=1.0)
-    confidence_min: float = Field(ge=0.0, le=1.0)
-    model: str = "nova-2"
+    confidence_mean: float | None = Field(default=None, ge=0.0, le=1.0)
+    confidence_min: float | None = Field(default=None, ge=0.0, le=1.0)
+    provider: str
+    model: str
     language: str = "en"
     processing_time_seconds: float | None = None
     cost_usd: Decimal | None = None
@@ -271,6 +331,42 @@ class TranscriptionResult(BaseModel):
     metadata: TranscriptionMetadata
 
 
+class ArtifactContext(BaseModel):
+    """Everything besides the transcript that the output files record.
+
+    Attributes:
+        model_config: Pydantic model configuration.
+        job_id (str): Job identifier.
+        source_filename (str): Name of the uploaded file.
+        source_sha256 (str | None): Hex digest of the uploaded file.
+        audio_sha256 (str): Hex digest of the audio sent to the vendor.
+        audio_duration_seconds (float): Duration of that audio.
+        created_at (datetime): When the outputs were produced (UTC).
+        quality (AudioQualityMetrics | None): Measured audio quality.
+        document_id (str | None): Caller's document identifier, if supplied.
+        trace_id (str | None): Caller's trace identifier, if supplied.
+        keyterms (tuple[str, ...]): Terms given to the vendor.
+        review_budget_seconds (float): Listening time the review queue targets.
+        secondary_result (TranscriptionResult | None): Second vendor's result,
+            when a cross-check was requested.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    job_id: str
+    source_filename: str
+    source_sha256: str | None = None
+    audio_sha256: str
+    audio_duration_seconds: float
+    created_at: datetime = Field(default_factory=_utc_now)
+    quality: AudioQualityMetrics | None = None
+    document_id: str | None = None
+    trace_id: str | None = None
+    keyterms: tuple[str, ...] = ()
+    review_budget_seconds: float = Field(default=600.0, ge=0.0)
+    secondary_result: TranscriptionResult | None = None
+
+
 # =============================================================================
 # Job Models
 # =============================================================================
@@ -281,7 +377,7 @@ class AudioJobInput(BaseModel):
 
     Attributes:
         model_config: Pydantic model configuration.
-        file_path (str): Path to the input audio file.
+        file_path (str): Name of the upload in the shared temp directory.
         original_filename (str): Original name of uploaded file.
         file_size_bytes (int): Size of the file in bytes.
         content_type (str): MIME type of the file.
@@ -289,6 +385,8 @@ class AudioJobInput(BaseModel):
         enable_summarization (bool): Whether to generate summary.
         language (str): Language code (e.g., "en", "es").
         callback_url (str | None): Optional webhook URL for completion notification.
+        provider (str | None): Speech-to-text vendor; None uses the default.
+        keyterms (tuple[str, ...]): Names and terms the vendor should expect.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -298,9 +396,11 @@ class AudioJobInput(BaseModel):
     file_size_bytes: int
     content_type: str
     enable_diarization: bool = True
-    enable_summarization: bool = True
+    enable_summarization: bool = False
     language: str = "en"
     callback_url: str | None = None
+    provider: str | None = None
+    keyterms: tuple[str, ...] = ()
 
 
 class AudioJobProgress(BaseModel):
@@ -365,7 +465,7 @@ class ProcessAudioRequest(BaseModel):
     """
 
     enable_diarization: bool = True
-    enable_summarization: bool = True
+    enable_summarization: bool = False
     language: str = "en"
     callback_url: str | None = None
 
@@ -395,6 +495,9 @@ class JobStatusResponse(BaseModel):
         progress (AudioJobProgress | None): Progress information (if processing).
         result_url (str | None): URL to fetch results (if completed).
         error (str | None): Error message (if failed).
+        error_code (str | None): Machine-readable failure code (if failed).
+        attempt (int | None): How many times the job has been run.
+        max_attempts (int | None): Most times it will be run.
         created_at (datetime): Job creation time.
         completed_at (datetime | None): Job completion time (if done).
     """
@@ -404,5 +507,64 @@ class JobStatusResponse(BaseModel):
     progress: AudioJobProgress | None = None
     result_url: str | None = None
     error: str | None = None
+    error_code: str | None = None
+    attempt: int | None = None
+    max_attempts: int | None = None
     created_at: datetime
     completed_at: datetime | None = None
+
+
+class JobTranscription(BaseModel):
+    """What a finished job reports about its transcript.
+
+    The transcript itself is in the job's output files, not in this summary.
+
+    Attributes:
+        model_config: Pydantic model configuration.
+        provider (str): Speech-to-text vendor used.
+        model (str): Vendor model used.
+        language (str): Language code.
+        word_count (int): Words transcribed.
+        speaker_count (int): Speakers told apart (0 without diarization).
+        duration_seconds (float): Length of the recording.
+        duration_ms (int): The same length in milliseconds.
+        confidence_mean (float | None): Average word confidence, if reported.
+        cost_usd (Decimal | None): Cost of the vendor call, reported by the
+            vendor or estimated from its price list.
+        processing_time_seconds (float | None): Time the vendor took.
+        vendor_requests (int): Requests this run sent to the vendor.
+        reused_saved_response (bool): True when a saved vendor response was
+            used, so nothing was sent.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    provider: str
+    model: str
+    language: str
+    word_count: int
+    speaker_count: int
+    duration_seconds: float
+    duration_ms: int
+    confidence_mean: float | None = None
+    cost_usd: Decimal | None = None
+    processing_time_seconds: float | None = None
+    vendor_requests: int
+    reused_saved_response: bool
+
+
+class JobResult(BaseModel):
+    """Summary of a completed job, stored in the job record.
+
+    Attributes:
+        model_config: Pydantic model configuration.
+        transcription (JobTranscription): Facts about the transcript.
+        quality (AudioQualityMetrics): Measurements of the audio.
+        artifacts (tuple[str, ...]): Names of the output files written.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    transcription: JobTranscription
+    quality: AudioQualityMetrics
+    artifacts: tuple[str, ...]
