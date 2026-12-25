@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import json
 import logging
 import pkgutil
 import subprocess
@@ -41,8 +42,15 @@ logging.getLogger("third.party").info("POST /x?api_key=%s done", dg)
 """
 
 
-@pytest.mark.parametrize("mode", ["console", "json"])
-def test_no_secret_reaches_the_output(mode: str) -> None:
+def _run(mode: str) -> subprocess.CompletedProcess[str]:
+    """Run the script and collect what it printed.
+
+    Args:
+        mode (str): ``console`` or ``json``.
+
+    Returns:
+        subprocess.CompletedProcess[str]: The finished process.
+    """
     environment = {
         "PATH": "",
         "DEEPGRAM_API_KEY": "dg-secret-1234567890",  # pragma: allowlist secret
@@ -51,13 +59,32 @@ def test_no_secret_reaches_the_output(mode: str) -> None:
         "COLUMNS": "400",
     }
 
-    result = subprocess.run(  # noqa: S603 - the script above, fixed arguments
+    return subprocess.run(  # noqa: S603 - the script above, fixed arguments
         [sys.executable, "-c", _SCRIPT, mode],
         check=True,
         capture_output=True,
         text=True,
         env=environment,
     )
+
+
+def test_json_logs_hold_only_json() -> None:
+    lines = [json.loads(line) for line in _run("json").stdout.splitlines()]
+
+    by_event = {line["event"]: line for line in lines}
+    assert {"plain_event", "structlog_failure"} <= set(by_event)
+    queue_line = by_event["redis at redis://[REDACTED]@host:1/0"]
+    assert queue_line["level"] == "info"
+    assert queue_line["logger"] == "arq.worker"
+    assert queue_line["timestamp"].endswith("Z")
+    failure = by_event["stdlib failure [REDACTED]"]
+    assert failure["level"] == "error"
+    assert "RuntimeError: cannot connect with [REDACTED]" in failure["exception"]
+
+
+@pytest.mark.parametrize("mode", ["console", "json"])
+def test_no_secret_reaches_the_output(mode: str) -> None:
+    result = _run(mode)
 
     output = result.stdout + result.stderr
     for secret in (

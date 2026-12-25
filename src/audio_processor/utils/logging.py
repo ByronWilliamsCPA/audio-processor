@@ -14,10 +14,12 @@ Note: Module named "logging" intentionally shadows stdlib for project-specific
 configuration.
 """
 
+import json
 import logging
 import sys
 import traceback
-from typing import TYPE_CHECKING, Final, cast
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Final, cast, override
 
 import structlog
 from rich.console import Console
@@ -106,6 +108,50 @@ def _install_redaction() -> None:
     logging.setLogRecordFactory(factory)
 
 
+class _JsonLines(logging.Formatter):
+    """Write every record as one JSON object on one line.
+
+    Records from structlog arrive rendered. Those of the queue, the server and
+    other libraries arrive as text and are given the same fields here.
+
+    Args:
+        include_timestamp (bool): Whether to add the time to those records.
+    """
+
+    def __init__(self, *, include_timestamp: bool) -> None:
+        super().__init__()
+        self._include_timestamp = include_timestamp
+
+    @override
+    def format(self, record: logging.LogRecord) -> str:
+        """Render one record.
+
+        Args:
+            record (logging.LogRecord): The record, already redacted.
+
+        Returns:
+            str: A JSON object.
+        """
+        message = record.getMessage()
+        try:
+            rendered = cast("object", json.loads(message))
+        except ValueError:
+            rendered = None
+        if isinstance(rendered, dict) and "event" in rendered:
+            return message
+        line = {
+            "event": message,
+            "logger": record.name,
+            "level": record.levelname.lower(),
+        }
+        if self._include_timestamp:
+            made = datetime.fromtimestamp(record.created, UTC)
+            line["timestamp"] = made.isoformat().replace("+00:00", "Z")
+        if record.exc_text:
+            line["exception"] = record.exc_text
+        return json.dumps(line)
+
+
 def setup_logging(
     level: str = "INFO",
     json_logs: bool = False,
@@ -153,7 +199,11 @@ def setup_logging(
             show_path=True,
         )
     )
-    handler.setFormatter(logging.Formatter("%(message)s"))
+    handler.setFormatter(
+        _JsonLines(include_timestamp=include_timestamp)
+        if json_logs
+        else logging.Formatter("%(message)s")
+    )
     setattr(handler, _OURS, True)
     root = logging.getLogger()
     # Replace only the handler of an earlier call: others (a test runner's, a
