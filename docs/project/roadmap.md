@@ -11,6 +11,9 @@ tags:
 
 Development roadmap for Audio Processor.
 
+> The live plan, with an honest status for each part, is [PROJECT-PLAN.md](../planning/PROJECT-PLAN.md). The list below is
+> older and has not been kept up to date.
+
 ## Current Version
 
 **v0.1.0** - Initial release
@@ -55,4 +58,4 @@ For detailed project planning documents, see:
 
 - [Project Vision](../planning/project-vision.md)
 - [Technical Spec](../planning/tech-spec.md)
-- [Development Roadmap](../planning/roadmap.md)
+- [Project Plan](../planning/PROJECT-PLAN.md)

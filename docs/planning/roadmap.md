@@ -13,7 +13,11 @@ source: "/plan command generation"
 
 <!-- markdownlint-disable MD024 - Duplicate headings are intentional for phase structure -->
 
-> **Status**: Active | **Updated**: 2025-12-04
+> **Superseded on 2026-12-25** by [PROJECT-PLAN.md](./PROJECT-PLAN.md). Kept as history; do not work from it. The
+> accuracy target below was never measured
+> ([ADR-008](./adr/adr-008-no-accuracy-claims-without-a-reference.md)).
+>
+> **Status**: Superseded (was: Active) | **Updated**: 2025-12-04
 
 ## TL;DR
 

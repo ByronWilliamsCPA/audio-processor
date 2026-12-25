@@ -14,6 +14,9 @@ component: "Strategy"
 source: "Generated from project planning workflow"
 ---
 
+> **Superseded on 2026-12-25** by [PROJECT-PLAN.md](./PROJECT-PLAN.md). This is an unfilled template from the project
+> generator. Kept as history; do not work from it.
+
 **Project**: Audio Processor
 **Description**: Prepare-Audio for the Foundry RAG pipeline: Deepgram transcription with speaker diarization and Docling DOM output
 **Repository**: `audio_processor`

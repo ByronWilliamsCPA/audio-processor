@@ -614,6 +614,134 @@ jobs:
 
 ---
 
+### Production image installs no optional dependencies, so a generated service cannot start
+
+- **Priority**: Critical
+- **Category**: Docker
+- **Discovered**: 2026-12-25
+
+**Issue**: The template's `Dockerfile` runs `uv sync --frozen --no-dev` with no `--extra` flag. Projects that keep their web framework, queue and API clients in `[project.optional-dependencies]` get an image without any of them. The build succeeds and nothing warns about it.
+
+**Context**: Found during the ASR lessons review of this repository. Repeating the same sync installed 16 packages. Importing the API failed with `No module named 'fastapi'`, and importing the worker failed with `No module named 'anyio'`. The compose files start both from this image. The software bill of materials and the package scan use the same kind of sync, so they reported on a package list that is not the real one.
+
+**Suggested Fix**:
+
+1. Put everything a service needs at run time in `[project.dependencies]`, and say so in a comment in the template's `pyproject.toml`. Keep extras for optional features.
+2. If extras stay, make the list of extras a build argument in the `Dockerfile`, with a value the generator fills in.
+3. Add a CI step that runs the same sync in an empty environment and imports the API and worker modules.
+
+**Affected Files**:
+
+- `{{cookiecutter.project_slug}}/Dockerfile`
+- `{{cookiecutter.project_slug}}/pyproject.toml`
+- `{{cookiecutter.project_slug}}/.github/workflows/ci.yml`
+
+---
+
+### Validation summary check passes when its jobs fail
+
+- **Priority**: High
+- **Category**: CI/CD
+- **Discovered**: 2026-12-25
+
+**Issue**: The generated job fails only when `core-validation` fails. A failed `dead-code` or `link-check` job prints
+a warning, followed by "All validation checks passed!". The dead-code step also ends in `|| true`, and the link check
+sets `fail: false`.
+
+**Context**: Found while listing which checks protect `main` in this repository. This repository later removed the
+duplicate `core-validation` job (PR #80), which left this required check with no way to fail.
+
+**Suggested Fix**:
+
+1. In `validation-summary`, exit with an error when the result of `dead-code` or `link-check` is not `success`.
+2. Keep the findings of those tools advisory if wanted, so that only a crashed job blocks a merge. Say so in the summary text.
+3. Print "All validation checks passed!" only when that is true.
+
+**Affected Files**:
+
+- `{{cookiecutter.project_slug}}/.github/workflows/pr-validation.yml`
+
+---
+
+### Test guidance encourages mocking interfaces that do not exist, and suppressed type errors hide it
+
+- **Priority**: High
+- **Category**: Testing
+- **Discovered**: 2026-12-25
+
+**Issue**: The generated `.claude/context/testing-patterns.md` shows external services mocked by patching, and a
+folder guide added here later asks for all external calls mocked. Neither says to check the mocked interface against
+the real package. A plain `MagicMock` accepts any call, so a test can pass against a function that has never existed.
+Coverage goes up, and the code does not work.
+
+**Context**: In this repository, six tests mocked `listen.rest` on the Deepgram package. That attribute does not exist in the installed version or in the first version locked. The type checker reported it, and a `# pyright: ignore` comment on the same line silenced the report. All 475 tests passed with 93 percent coverage while every real transcription would have failed. The guidance in `src/audio_processor/services/CLAUDE.md` still asks for mocks, while `tests/CLAUDE.md` warns against a suppression on a mocked line.
+
+**Suggested Fix**:
+
+1. Change the guidance: replace outside services at the network level, with a fake HTTP transport or a small local server, and run the real client code against recorded responses.
+2. If a mock is needed, require `autospec=True` or `create_autospec`, so that a missing function fails the test.
+3. Add a check that lists type-checker suppressions on lines that call another package, and asks for a reason next to each one.
+4. Clear real API key variables at the top of the generated `tests/conftest.py`, and add a `live` marker, not selected by default, for tests that cost money.
+
+**Affected Files**:
+
+- `{{cookiecutter.project_slug}}/.claude/context/testing-patterns.md`
+- `{{cookiecutter.project_slug}}/tests/conftest.py`
+- `{{cookiecutter.project_slug}}/pyproject.toml`
+
+---
+
+### `.dockerignore` removes `fuzz/`, so the weekly fuzzing job always fails
+
+- **Priority**: Low
+- **Category**: CI/CD
+- **Discovered**: 2026-12-25
+
+**Issue**: `.dockerignore` lists `fuzz/`. The fuzzing image in `.clusterfuzzlite/Dockerfile` copies the whole repository and then looks for that folder. The folder is never there, so the job ends with "No fuzz targets were copied". The generated example harness also tests nothing: it reads random bytes and calls no project code.
+
+**Context**: The weekly ClusterFuzzLite run on this repository fails for this reason. A comment in the workflow blames a missing folder under `src/`, which is not the cause.
+
+**Suggested Fix**:
+
+1. Remove the `fuzz/` line from `.dockerignore`, or add `.clusterfuzzlite/Dockerfile.dockerignore` without it.
+2. Correct the comment in the fuzzing workflow.
+3. Do not generate the weekly schedule until the project has a harness that calls its own code.
+
+**Affected Files**:
+
+- `{{cookiecutter.project_slug}}/.dockerignore`
+- `{{cookiecutter.project_slug}}/.clusterfuzzlite/Dockerfile`
+- `{{cookiecutter.project_slug}}/.github/workflows/cifuzzy.yml`
+- `{{cookiecutter.project_slug}}/fuzz/fuzz_input_validation.py`
+
+---
+
+### Gate jobs block egress with an empty allow list, and can finish without reporting
+
+- **Priority**: High
+- **Category**: CI/CD
+- **Discovered**: 2026-12-25
+
+**Issue**: The `gate` jobs in `reuse.yml` and `ci.yml` run harden-runner with `egress-policy: block` and
+`allowed-endpoints: ''`. harden-runner warns that no outbound rules will be configured, so the job is not
+blocking anything, while its DNS proxy does not know `*.actions.githubusercontent.com`, where the runner
+reports its result.
+
+**Context**: On 2026-12-25 the required check `Check REUSE Compliance` completed every step and was then
+cancelled at its 5 minute limit, three times in a row. It blocked the merge queue. Adding the runner's
+domain to the allow list let it report. The cause is likely but not proven: some runs with the empty list
+had passed.
+
+**Suggested Fix**: Give every blocking job an explicit allow list that includes
+`*.actions.githubusercontent.com:443`, as a gate job has no other network need.
+
+**Affected Files**:
+
+- `{{cookiecutter.project_slug}}/.github/workflows/reuse.yml`
+- `{{cookiecutter.project_slug}}/.github/workflows/ci.yml`
+
+---
+
 ## Submitting Feedback
 
 Once you've collected feedback, you can:
