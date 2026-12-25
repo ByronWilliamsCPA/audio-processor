@@ -51,12 +51,20 @@ _SNR_LIMITS_DB: Final = (-10.0, 60.0)
 # when it is 40 dB or more below the loud level of the recording or below
 # -80 dBFS. The loud level is one that is held for 5 frames in a row (75 ms,
 # so clicks do not count, however many there are), reached in 16 such places
-# or more. It does not depend on how much of the recording is speech.
+# or more (so one short loud thump does not count either). It does not depend
+# on how much of the recording is speech.
+#
+# A recording with under about a quarter of a second of sound has no 16 such
+# places: the 16th loudest is then the background itself, within 6 dB of the
+# level that nearly every frame reaches (the 5th percentile of the frames
+# that are not digital silence). The loudest held level is used instead.
 _SILENCE_FRAME_SECONDS: Final = 0.025
 _SILENCE_SUSTAIN_FRAMES: Final = 5
 _SILENCE_REFERENCE_RANK: Final = 16
 _SILENCE_BELOW_REFERENCE_DB: Final = 40.0
 _SILENCE_FLOOR_RMS: Final = 1e-4
+_BACKGROUND_PERCENTILE: Final = 5
+_ABOVE_BACKGROUND_DB: Final = 6.0
 
 _RMS_FLOOR_DB: Final = -96.0
 _LOW_LEVEL_PEAK: Final = 0.1
@@ -92,9 +100,19 @@ def _loud_level(frame_rms: FrameValues) -> float:
         return float(np.max(frame_rms))
     windows: FrameValues = sliding_window_view(frame_rms, _SILENCE_SUSTAIN_FRAMES)
     held: FrameValues = np.min(windows, axis=1)
+    loudest = float(np.max(held))
     position = max(0, held.size - _SILENCE_REFERENCE_RANK)
-    ordered: FrameValues = np.partition(held, position)
-    return float(np.min(ordered[position:]))
+    held.partition(position)  # In place: a second copy would be megabytes.
+    ranked = float(np.min(held[position:]))
+
+    sounding: FrameValues = frame_rms[frame_rms > 0]
+    if sounding.size:
+        background = float(
+            np.percentile(sounding, _BACKGROUND_PERCENTILE, overwrite_input=True)
+        )
+        if ranked <= background * 10 ** (_ABOVE_BACKGROUND_DB / 20):
+            return loudest
+    return ranked
 
 
 class _HopSums:
