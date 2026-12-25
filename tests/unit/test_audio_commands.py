@@ -60,12 +60,14 @@ class FakeTools:
             duration = {"duration": "3.000000"} if prepared else {}
             report = {"streams": [stream], "format": {"format_name": "x", **duration}}
             return subprocess.CompletedProcess(command, 0, json.dumps(report), "")
-        if "-progress" in command:
-            progress = "out_time_us=3000000\nprogress=end\n"
+        progress = "out_time_us=3000000\nprogress=end\n"
+        if command[-1] == "-":  # the duration measurement writes nothing
             return subprocess.CompletedProcess(command, 0, progress, "")
         output = Path(command[-1].removeprefix("file:"))
         sf.write(output, np.zeros(48000), 16000, format="FLAC", subtype="PCM_16")
-        return subprocess.CompletedProcess(command, self.ffmpeg_code, "", self.stderr)
+        return subprocess.CompletedProcess(
+            command, self.ffmpeg_code, progress, self.stderr
+        )
 
 
 @pytest.fixture
@@ -104,9 +106,11 @@ def test_every_command_restricts_what_it_may_read(
 
     AudioConverter(temp_dir=str(_prepare_dir(tmp_path))).prepare(source)
 
-    # Probe, duration measurement, conversion and probe of the result.
+    # Probe, duration measurement, decoding, timeline fill and probe of the
+    # result.
     assert [command[0] for command in tools.commands] == [
         "ffprobe",
+        "ffmpeg",
         "ffmpeg",
         "ffmpeg",
         "ffprobe",

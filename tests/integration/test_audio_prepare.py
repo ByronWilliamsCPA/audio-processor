@@ -226,6 +226,125 @@ class TestTimeline:
             converter.prepare(source)
 
 
+def _joined(
+    make_media: Callable[..., Path],
+    target: Path,
+    parts: list[tuple[int, int]],
+    copies: int = 1,
+) -> Path:
+    """Join one-format MP3 pieces so that the format changes part way through.
+
+    Args:
+        make_media (Callable[..., Path]): Media generator.
+        target (Path): File to write.
+        parts (list[tuple[int, int]]): Sample rate and channels of each piece.
+        copies (int): How many times to repeat the whole sequence.
+
+    Returns:
+        Path: The joined file.
+    """
+    pieces = [
+        make_media(
+            f"part{index}.mp3",
+            *TONE,
+            "-ar",
+            str(rate),
+            "-ac",
+            str(channels),
+            "-write_xing",
+            "0",
+            "-id3v2_version",
+            "0",
+        ).read_bytes()
+        for index, (rate, channels) in enumerate(parts)
+    ]
+    target.write_bytes(b"".join(pieces) * copies)
+    return target
+
+
+class TestFormatChangeMidStream:
+    """A channel or sample rate change must not move later times."""
+
+    @pytest.mark.parametrize(
+        "parts",
+        [
+            [(44100, 1), (44100, 2)],
+            [(44100, 1), (22050, 1)],
+            [(44100, 2), (44100, 1), (44100, 2)],
+        ],
+        ids=["channels", "rate", "back-and-forth"],
+    )
+    def test_adds_no_silence(
+        self,
+        make_media: Callable[..., Path],
+        converter: AudioConverter,
+        tmp_path: Path,
+        parts: list[tuple[int, int]],
+    ) -> None:
+        source = _joined(make_media, tmp_path / "joined.mp3", parts)
+
+        prepared = converter.prepare(source)
+
+        assert prepared.duration_seconds == pytest.approx(3.0 * len(parts), abs=0.3)
+        samples, rate = sf.read(prepared.path)
+        tenth = rate // 10
+        levels = [
+            np.abs(samples[start : start + tenth]).max()
+            for start in range(0, len(samples) - tenth, tenth)
+        ]
+        assert min(levels) > 0.02  # the tone never stops
+        prepared.path.unlink()
+
+    def test_repeated_timestamps_cannot_fill_the_disk(
+        self,
+        ffmpeg: Callable[..., bytes],
+        converter: AudioConverter,
+        tmp_path: Path,
+    ) -> None:
+        # Every packet claims time 0, so a limit on duration never triggers.
+        source = tmp_path / "stuck.mka"
+        ffmpeg(
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=duration=60",
+            "-c:a",
+            "libopus",
+            "-bsf:a",
+            "setts=pts=0:dts=0",
+            str(source),
+        )
+
+        with pytest.raises(ValidationError) as caught:
+            converter._write_flac(
+                source, tmp_path / "out.flac", limit_seconds=2, timeout_seconds=30
+            )
+
+        assert caught.value.error_code == "FILE_TOO_LARGE"
+
+    def test_jump_past_the_limit_is_not_silently_cut_off(
+        self,
+        make_media: Callable[..., Path],
+        converter: AudioConverter,
+        tmp_path: Path,
+    ) -> None:
+        # Two seconds of audio, then timestamps jump ten seconds ahead.
+        source = make_media(
+            "jump.mka",
+            *TONE,
+            "-af",
+            r"asetpts=PTS+gte(T\,2)*10/TB",
+            "-c:a",
+            "pcm_s16le",
+        )
+        output = tmp_path / "out.flac"
+
+        converter._write_flac(source, output, limit_seconds=5, timeout_seconds=30)
+
+        # Filled up to the limit, so the caller's duration check refuses it.
+        assert sf.info(output).duration == pytest.approx(5.0, abs=0.1)
+
+
 class TestMissingDuration:
     """WebM written to a pipe, as browsers record it, states no duration."""
 

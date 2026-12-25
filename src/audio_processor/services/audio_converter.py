@@ -17,6 +17,7 @@ import hashlib
 import os
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -80,6 +81,13 @@ MAX_ALLOC_BYTES: Final = 512 * 1024 * 1024
 # ffmpeg logs this, and still exits 0, when it could not fill such a gap.
 _GAP_NOT_FILLED: Final = "Failed to compensate"
 
+# The decoded intermediate file is 16-bit PCM in a NUT container. It may take
+# this much more than the longest accepted recording before ffmpeg stops
+# writing it. The margin covers the container's own overhead.
+_PCM_BYTES_PER_SAMPLE: Final = 2
+_DECODED_SIZE_MARGIN: Final = 1.25
+_DECODED_SIZE_ALLOWANCE: Final = 64 * 1024
+
 _STDERR_LOG_CHARS: Final = 500
 _UNREADABLE_FILE: Final = (
     "The file could not be read as a supported audio or video file"
@@ -137,6 +145,23 @@ class _ProbeReport(BaseModel):
 
     streams: list[_ProbeStream] = Field(default_factory=list[_ProbeStream])
     format: _ProbeFormat = Field(default_factory=_ProbeFormat)
+
+
+def _reached_seconds(progress: str) -> float:
+    """Read how far ffmpeg got from its ``-progress`` report.
+
+    Args:
+        progress (str): The key=value lines ffmpeg wrote.
+
+    Returns:
+        float: Last output position in seconds, 0.0 when nothing was written.
+    """
+    positions = [
+        int(value)
+        for key, _, value in (line.partition("=") for line in progress.splitlines())
+        if key == "out_time_us" and value.isdigit()
+    ]
+    return max(positions, default=0) / 1_000_000
 
 
 def _file_argument(path: Path) -> str:
@@ -421,28 +446,83 @@ class AudioConverter:
         limit_seconds: float,
         timeout_seconds: float,
     ) -> None:
-        """Run the one conversion command.
+        """Convert the source in two passes: decode, then fill the timeline.
+
+        The passes are separate because ffmpeg rebuilds its filters when the
+        channel count or sample rate changes part way through a file. A filter
+        that pads from time 0 would then pad the whole elapsed time again, and
+        every later time would move. The first pass evens out the format and
+        keeps the source timestamps; the second pads a stream that never
+        changes.
 
         Args:
             source (Path): Source media file.
             target (Path): FLAC file to write.
             limit_seconds (float): Longest output to write.
+            timeout_seconds (float): Seconds before ffmpeg is stopped, shared
+                by both passes.
+
+        Raises:
+            ValidationError: If the source decodes to far more audio than the
+                limit.
+            AudioProcessorError: If FFmpeg fails or cannot keep the timeline.
+        """
+        deadline = time.monotonic() + timeout_seconds
+        handle, name = tempfile.mkstemp(suffix=".nut", dir=self.temp_dir)
+        os.close(handle)
+        decoded = Path(name)
+        try:
+            self._decode(
+                source,
+                decoded,
+                limit_seconds=limit_seconds,
+                timeout_seconds=timeout_seconds,
+            )
+            self._fill_timeline(
+                decoded,
+                target,
+                limit_seconds=limit_seconds,
+                timeout_seconds=max(deadline - time.monotonic(), 0.001),
+            )
+        finally:
+            decoded.unlink(missing_ok=True)
+
+    def _decode(
+        self,
+        source: Path,
+        decoded: Path,
+        *,
+        limit_seconds: float,
+        timeout_seconds: float,
+    ) -> None:
+        """Decode the first audio track to one format, keeping its timestamps.
+
+        Args:
+            source (Path): Source media file.
+            decoded (Path): NUT file of 16-bit PCM to write.
+            limit_seconds (float): Longest audio to decode.
             timeout_seconds (float): Seconds before ffmpeg is stopped.
 
         Raises:
-            AudioProcessorError: If FFmpeg fails or cannot keep the timeline.
+            ValidationError: If the source holds no audio data, or decodes to
+                far more audio than the limit.
+            AudioProcessorError: If FFmpeg fails.
         """
-        # Downmix and resample first: the last filter then fills a late start
-        # or a gap with 16 kHz mono samples, which needs far less memory.
-        # #ASSUME: DataIntegrity: aresample pads from time 0 of the container,
-        # which is where players and vendors count from.
-        # #VERIFY: late-audio and gap tests, tests/integration/test_audio_prepare.py.
         filters = ",".join(
             (
                 f"aresample={self.target_sample_rate}",
                 f"aformat=sample_fmts=s16:channel_layouts={self.target_channels}c",
-                "aresample=async=1:first_pts=0",
             )
+        )
+        # This pass is bounded by size, not with -t: -t would drop everything
+        # after a jump in the timestamps, and a crafted file can repeat
+        # timestamps so that -t never triggers.
+        max_bytes = _DECODED_SIZE_ALLOWANCE + int(
+            limit_seconds
+            * self.target_sample_rate
+            * self.target_channels
+            * _PCM_BYTES_PER_SAMPLE
+            * _DECODED_SIZE_MARGIN
         )
         # #CRITICAL: ExternalResources: ffmpeg reads an uploaded file; it must
         # be installed, finish in time and open nothing but that file.
@@ -455,6 +535,9 @@ class AudioConverter:
                 "-nostdin",
                 "-v",
                 "error",
+                "-nostats",
+                "-progress",
+                "pipe:1",
                 "-max_alloc",
                 str(MAX_ALLOC_BYTES),
                 "-y",
@@ -468,6 +551,78 @@ class AudioConverter:
                 "-dn",
                 "-af",
                 filters,
+                "-c:a",
+                "pcm_s16le",
+                "-map_metadata",
+                "-1",
+                "-fs",
+                str(max_bytes),
+                "-f",
+                "nut",
+                _file_argument(decoded),
+            ],
+            timeout=timeout_seconds,
+        )
+        if result.returncode != 0:
+            self._log_failure("decode", result)
+            msg = "Audio conversion failed"
+            raise AudioProcessorError(msg, operation="prepare")
+        # ffmpeg stops at -fs without an error; the file would be cut short.
+        if decoded.stat().st_size >= max_bytes:
+            msg = "The recording holds more audio than the maximum duration"
+            raise ValidationError(msg, field="duration", error_code="FILE_TOO_LARGE")
+        # A file with no samples cannot be opened by the next pass.
+        if _reached_seconds(result.stdout) <= 0:
+            msg = "Duration 0.0s is too short (minimum 1s)"
+            raise ValidationError(
+                msg, field="duration", value=0.0, error_code="FILE_TOO_SHORT"
+            )
+
+    def _fill_timeline(
+        self,
+        decoded: Path,
+        target: Path,
+        *,
+        limit_seconds: float,
+        timeout_seconds: float,
+    ) -> None:
+        """Write the FLAC, with silence for a late start and for gaps.
+
+        Args:
+            decoded (Path): NUT file written by the decoding pass.
+            target (Path): FLAC file to write.
+            limit_seconds (float): Longest output to write.
+            timeout_seconds (float): Seconds before ffmpeg is stopped.
+
+        Raises:
+            AudioProcessorError: If FFmpeg fails or cannot keep the timeline.
+        """
+        # #ASSUME: DataIntegrity: aresample pads from time 0 of the source
+        # container, which is where players and vendors count from. -copyts
+        # keeps the timestamps the decoding pass wrote.
+        # #VERIFY: late-audio, gap and format-change tests,
+        # tests/integration/test_audio_prepare.py.
+        result = self._run(
+            [
+                "ffmpeg",
+                "-hide_banner",
+                "-nostdin",
+                "-v",
+                "error",
+                "-max_alloc",
+                str(MAX_ALLOC_BYTES),
+                "-y",
+                "-copyts",
+                "-protocol_whitelist",
+                "file",
+                "-format_whitelist",
+                "nut",
+                "-i",
+                _file_argument(decoded),
+                "-map",
+                "0:a:0",
+                "-af",
+                "aresample=async=1:first_pts=0",
                 "-c:a",
                 "flac",
                 "-sample_fmt",
@@ -535,14 +690,7 @@ class AudioConverter:
             raise ValidationError(
                 _UNREADABLE_FILE, field="file", error_code="INVALID_FILE_TYPE"
             )
-        positions = [
-            int(value)
-            for key, _, value in (
-                line.partition("=") for line in result.stdout.splitlines()
-            )
-            if key == "out_time_us" and value.isdigit()
-        ]
-        return max(positions, default=0) / 1_000_000
+        return _reached_seconds(result.stdout)
 
     def _check_duration(self, duration: float, max_duration: float) -> None:
         """Reject audio that is too short or too long.
