@@ -13,12 +13,14 @@ from decimal import Decimal
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
+import anyio
 import pytest
 
 from audio_processor.core.exceptions import AudioProcessorError, ValidationError
 from audio_processor.core.job_store import RedisJobStore
 from audio_processor.core.models import (
     AudioQualityMetrics,
+    PreparedAudio,
     QualityLevel,
     Speaker,
     TranscriptionMetadata,
@@ -26,6 +28,8 @@ from audio_processor.core.models import (
     Utterance,
 )
 from audio_processor.jobs.audio_tasks import process_audio_job
+from audio_processor.services.audio_converter import AudioConverter
+from audio_processor.services.quality_assessor import QualityAssessor
 from tests.unit._fake_redis import FakeRedis
 
 if TYPE_CHECKING:
@@ -34,13 +38,13 @@ if TYPE_CHECKING:
     from typing import Any
 
 
-def _quality_metrics() -> AudioQualityMetrics:
+def _quality_metrics(peak_amplitude: float = 0.8) -> AudioQualityMetrics:
     """Build a representative quality-metrics model."""
     return AudioQualityMetrics(
         snr_db=20.0,
         silence_ratio=0.1,
         clipping_ratio=0.0,
-        peak_amplitude=0.8,
+        peak_amplitude=peak_amplitude,
         rms_level_db=-18.0,
         duration_seconds=12.0,
         sample_rate=16000,
@@ -87,21 +91,37 @@ def input_file(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def patched_services(tmp_path: Path) -> Iterator[MagicMock]:
+def prepared_file(tmp_path: Path) -> Path:
+    """Path of the file the patched converter says it prepared."""
+    path = tmp_path / "prepared.flac"
+    path.write_bytes(b"fLaC")
+    return path
+
+
+@pytest.fixture
+def assessor() -> MagicMock:
+    """Quality assessor double that reports good audio."""
+    double = MagicMock(spec=QualityAssessor)
+    double.assess.return_value = _quality_metrics()
+    return double
+
+
+@pytest.fixture
+def patched_services(prepared_file: Path, assessor: MagicMock) -> Iterator[MagicMock]:
     """Patch converter/assessor/Deepgram/artifacts at their boundaries.
 
     Yields the Deepgram client class mock so individual tests can override the
     transcription behaviour (e.g. to simulate a missing API key).
     """
-    converted = tmp_path / "converted.wav"
-    converted.write_bytes(b"RIFF0000WAVE")
-
-    converter = MagicMock()
-    converter.is_video.return_value = False
-    converter.convert_for_asr.return_value = converted
-
-    assessor = MagicMock()
-    assessor.assess.return_value = _quality_metrics()
+    converter = MagicMock(spec=AudioConverter)
+    converter.prepare.return_value = PreparedAudio(
+        path=prepared_file,
+        sha256="0" * 64,
+        duration_seconds=12.0,
+        sample_rate=16000,
+        channels=1,
+        size_bytes=4,
+    )
 
     dg_instance = MagicMock()
     dg_instance.transcribe.return_value = _transcription_result()
@@ -159,6 +179,77 @@ class TestProcessAudioJob:
         assert stored["completed_at"] is not None
 
     @pytest.mark.asyncio
+    async def test_transcribes_the_prepared_file_and_then_removes_it(
+        self,
+        input_file: Path,
+        prepared_file: Path,
+        patched_services: MagicMock,
+    ) -> None:
+        """The vendor gets the prepared file, which does not outlive the job."""
+        redis = FakeRedis()
+
+        await process_audio_job(
+            {"redis": redis},  # type: ignore[arg-type]
+            "job6",
+            {"input": {"file_path": str(input_file)}},
+        )
+
+        transcribe = patched_services.return_value.transcribe
+        assert transcribe.call_args.args[0] == prepared_file
+        assert not await anyio.Path(prepared_file).exists()
+
+    @pytest.mark.asyncio
+    async def test_silent_audio_is_never_sent_to_the_vendor(
+        self,
+        input_file: Path,
+        prepared_file: Path,
+        assessor: MagicMock,
+        patched_services: MagicMock,
+    ) -> None:
+        """A silent recording fails the job before any billed call."""
+        assessor.assess.return_value = _quality_metrics(peak_amplitude=0.0005)
+        redis = FakeRedis()
+
+        with pytest.raises(ValidationError) as caught:
+            await process_audio_job(
+                {"redis": redis},  # type: ignore[arg-type]
+                "job7",
+                {"input": {"file_path": str(input_file)}},
+            )
+
+        assert caught.value.error_code == "QUALITY_TOO_LOW"
+        patched_services.assert_not_called()
+        assert not await anyio.Path(prepared_file).exists()
+        stored: dict[str, Any] | None = await RedisJobStore(redis).get(  # type: ignore[arg-type]
+            "job7"
+        )
+        assert stored is not None
+        assert stored["status"] == "failed"
+        assert "silent" in stored["error"]
+
+    @pytest.mark.asyncio
+    async def test_prepared_file_is_removed_when_transcription_fails(
+        self,
+        input_file: Path,
+        prepared_file: Path,
+        patched_services: MagicMock,
+    ) -> None:
+        """A failed vendor call leaves no prepared audio behind."""
+        patched_services.return_value.transcribe.side_effect = AudioProcessorError(
+            "boom"
+        )
+        redis = FakeRedis()
+
+        with pytest.raises(AudioProcessorError):
+            await process_audio_job(
+                {"redis": redis},  # type: ignore[arg-type]
+                "job8",
+                {"input": {"file_path": str(input_file)}},
+            )
+
+        assert not await anyio.Path(prepared_file).exists()
+
+    @pytest.mark.asyncio
     async def test_missing_file_marks_job_failed(
         self,
         patched_services: MagicMock,
@@ -177,7 +268,7 @@ class TestProcessAudioJob:
         )
         assert stored is not None
         assert stored["status"] == "failed"
-        assert stored["error"]
+        assert stored["error"] == "Audio file not found"
 
     @pytest.mark.asyncio
     async def test_missing_deepgram_key_completes_without_transcription(

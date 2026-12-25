@@ -76,6 +76,7 @@ def completed_job_id() -> str:
             "word_count": 200,
             "speaker_count": 2,
             "duration_ms": 120000,
+            "quality": {"quality_level": "good"},
         },
         "error": None,
         "created_at": datetime.now(UTC).isoformat(),
@@ -84,7 +85,6 @@ def completed_job_id() -> str:
             "docling_dom.json": b'{"type":"doc"}',
             "transcript.txt": b"Hello world",
         },
-        "quality": {"quality_level": "good"},
     }
     return job_id
 
@@ -182,6 +182,35 @@ class TestProcessAudioRoute:
         job_id = response.json()["job_id"]
         store = _get_job_store()
         assert str(job_id) in store
+
+    @pytest.mark.parametrize(
+        ("name", "suffix"),
+        [
+            ("talk.WAV", ".wav"),
+            ("list.m3u8", ".upload"),
+            ("no-extension", ".upload"),
+        ],
+    )
+    def test_stored_copy_keeps_only_an_accepted_extension(
+        self,
+        client: TestClient,
+        fake_audio_info: AudioInfo,
+        name: str,
+        suffix: str,
+    ) -> None:
+        """The client's file name cannot choose how the upload is read."""
+        with patch("audio_processor.api.routes.AudioConverter") as mock_converter_cls:
+            mock_converter = MagicMock()
+            mock_converter.validate_file.return_value = fake_audio_info
+            mock_converter_cls.return_value = mock_converter
+
+            response = client.post(
+                "/api/v1/process",
+                files={"file": (name, b"data", "audio/wav")},
+            )
+
+        assert response.status_code == 202
+        assert mock_converter.validate_file.call_args.args[0].suffix == suffix
 
     def test_returns_500_on_unexpected_error(self, client: TestClient) -> None:
         """An unexpected error in processing should return 500."""
@@ -309,6 +338,7 @@ class TestGetJobResultsRoute:
         assert body["status"] == JobStatus.COMPLETED.value
         assert "artifacts" in body
         assert "docling_dom.json" in body["artifacts"]["docling_dom"]
+        assert body["quality"] == {"quality_level": "good"}
 
 
 class TestGetArtifactRoute:

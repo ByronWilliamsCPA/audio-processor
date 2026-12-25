@@ -24,7 +24,7 @@ from audio_processor.core.exceptions import (
 from audio_processor.core.job_store import RedisJobStore
 from audio_processor.core.models import JobStatus
 from audio_processor.services.audio_converter import AudioConverter
-from audio_processor.services.quality_assessor import QualityAssessor
+from audio_processor.services.quality_assessor import QualityAssessor, is_silent
 from audio_processor.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -66,25 +66,6 @@ def _progress(
     if started:
         payload["started_at"] = now
     return payload
-
-
-def _convert_audio(converter: AudioConverter, file_path: Path, job_id: str) -> Path:
-    """Convert or extract the input into an ASR-ready audio file.
-
-    Args:
-        converter (AudioConverter): The audio converter service.
-        file_path (Path): Path to the input media file.
-        job_id (str): Job identifier (for logging).
-
-    Returns:
-        Path: Path to the converted audio file.
-    """
-    if converter.is_video(file_path):
-        logger.info(
-            "extracting_audio_from_video", job_id=job_id, file_path=str(file_path)
-        )
-        return converter.extract_audio(file_path)
-    return converter.convert_for_asr(file_path)
 
 
 def _transcribe(
@@ -219,8 +200,9 @@ async def process_audio_job(
         file_path = Path(str(input_data.get("file_path", "")))
 
         if not await anyio.Path(file_path).exists():
-            msg = f"Audio file not found: {file_path}"
-            raise ValidationError(msg, field="file_path", value=str(file_path))  # noqa: TRY301
+            # The message reaches the client through the job status: no paths.
+            msg = "Audio file not found"
+            raise ValidationError(msg, field="file_path")  # noqa: TRY301
 
         converter = AudioConverter()
         assessor = QualityAssessor()
@@ -231,42 +213,48 @@ async def process_audio_job(
             job_id,
             progress=_progress("converting", 10, "Converting audio format..."),
         )
-        converted_path = _convert_audio(converter, file_path, job_id)
+        prepared = converter.prepare(file_path)
+        try:
+            # Step 2: Assess audio quality.
+            await _update_job_status(
+                redis,
+                job_id,
+                progress=_progress(
+                    "quality_assessment", 30, "Assessing audio quality..."
+                ),
+            )
+            quality_metrics = assessor.assess(prepared.path)
+            logger.info(
+                "audio_quality_assessed",
+                job_id=job_id,
+                quality_level=quality_metrics.quality_level.value,
+                snr_db=quality_metrics.snr_db,
+            )
+            # Silent audio must never be sent to a billed vendor.
+            if is_silent(quality_metrics):
+                msg = "The recording is silent, so there is nothing to transcribe"
+                raise ValidationError(msg, error_code="QUALITY_TOO_LOW")
 
-        # Step 2: Assess audio quality.
-        await _update_job_status(
-            redis,
-            job_id,
-            progress=_progress("quality_assessment", 30, "Assessing audio quality..."),
-        )
-        quality_metrics = assessor.assess(converted_path)
-        logger.info(
-            "audio_quality_assessed",
-            job_id=job_id,
-            quality_level=quality_metrics.quality_level.value,
-            snr_db=quality_metrics.snr_db,
-        )
+            # Step 3: Transcribe.
+            await _update_job_status(
+                redis,
+                job_id,
+                status=JobStatus.TRANSCRIBING,
+                progress=_progress(
+                    "transcribing", 50, "Transcribing audio with Deepgram..."
+                ),
+            )
+            transcription_result = _transcribe(prepared.path, input_data, job_id)
+        finally:
+            prepared.path.unlink(missing_ok=True)
 
-        # Step 3: Transcribe.
-        await _update_job_status(
-            redis,
-            job_id,
-            status=JobStatus.TRANSCRIBING,
-            progress=_progress(
-                "transcribing", 50, "Transcribing audio with Deepgram..."
-            ),
-        )
-        transcription_result = _transcribe(converted_path, input_data, job_id)
-
-        # Step 4: Post-process and clean up the converted temp file.
+        # Step 4: Post-process.
         await _update_job_status(
             redis,
             job_id,
             status=JobStatus.POSTPROCESSING,
             progress=_progress("postprocessing", 85, "Generating output artifacts..."),
         )
-        if converted_path != file_path:
-            converted_path.unlink(missing_ok=True)
 
         result: dict[str, object] = {
             "job_id": job_id,

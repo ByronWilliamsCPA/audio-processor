@@ -1,70 +1,91 @@
-"""Audio format conversion and extraction using FFmpeg.
+"""Audio preparation with FFmpeg.
 
-This module provides a wrapper around FFmpeg for:
-- Extracting audio from video files
-- Converting between audio formats
-- Detecting file format and codec information
+This module wraps ffprobe and ffmpeg to:
+
+- probe an uploaded recording,
+- check it against the size and duration limits, and
+- prepare the one FLAC file that is sent to a speech-to-text vendor.
+
+Every command that reads a media file limits ffmpeg to local files and to a
+fixed list of container demuxers. Without that, a text upload such as an HLS
+playlist or an ffconcat list makes ffmpeg read other files on the server.
 """
 
 from __future__ import annotations
 
-import json
+import hashlib
+import os
 import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Final
+
+from pydantic import BaseModel, Field
+from pydantic import ValidationError as PydanticValidationError
 
 from audio_processor.core.config import settings
 from audio_processor.core.exceptions import AudioProcessorError, ValidationError
-from audio_processor.core.models import AudioFormat
+from audio_processor.core.models import PreparedAudio
 from audio_processor.utils.logging import get_logger
 
 logger = get_logger(__name__)
 
-# Supported MIME types mapped to AudioFormat
-MIME_TYPE_MAP: dict[str, AudioFormat] = {
-    "audio/mpeg": AudioFormat.MP3,
-    "audio/mp3": AudioFormat.MP3,
-    "audio/wav": AudioFormat.WAV,
-    "audio/x-wav": AudioFormat.WAV,
-    "audio/wave": AudioFormat.WAV,
-    "audio/x-m4a": AudioFormat.M4A,
-    "audio/mp4": AudioFormat.M4A,
-    "audio/aac": AudioFormat.M4A,
-    "audio/flac": AudioFormat.FLAC,
-    "audio/x-flac": AudioFormat.FLAC,
-    "audio/ogg": AudioFormat.OGG,
-    "audio/vorbis": AudioFormat.OGG,
-    "audio/webm": AudioFormat.WEBM,
-    "video/mp4": AudioFormat.MP4,
-    "video/quicktime": AudioFormat.MOV,
-    "video/x-msvideo": AudioFormat.AVI,
-    "video/x-matroska": AudioFormat.MKV,
-    "video/webm": AudioFormat.WEBM,
-}
+# Demuxers ffmpeg may use. Playlist and list formats (hls, concat, dash) are
+# left out on purpose because they name further files to read.
+ALLOWED_DEMUXERS: Final = "aac,asf,avi,flac,matroska,mov,mp3,ogg,wav"
 
-# File extensions mapped to AudioFormat
-EXTENSION_MAP: dict[str, AudioFormat] = {
-    ".mp3": AudioFormat.MP3,
-    ".wav": AudioFormat.WAV,
-    ".m4a": AudioFormat.M4A,
-    ".flac": AudioFormat.FLAC,
-    ".ogg": AudioFormat.OGG,
-    ".webm": AudioFormat.WEBM,
-    ".mp4": AudioFormat.MP4,
-    ".mov": AudioFormat.MOV,
-    ".avi": AudioFormat.AVI,
-    ".mkv": AudioFormat.MKV,
-}
+# Placed in front of every input file.
+# #CRITICAL: Security: an upload is attacker-controlled and ffmpeg follows file
+# names found inside some formats.
+# #VERIFY: tests/integration/test_audio_security.py uploads playlists;
+# tests/unit/test_audio_commands.py checks every command carries these options.
+INPUT_RESTRICTIONS: Final = (
+    "-protocol_whitelist",
+    "file",
+    "-format_whitelist",
+    ALLOWED_DEMUXERS,
+)
 
-# Video formats that require audio extraction
-VIDEO_FORMATS: set[AudioFormat] = {
-    AudioFormat.MP4,
-    AudioFormat.MOV,
-    AudioFormat.AVI,
-    AudioFormat.MKV,
-}
+# File extensions that may be kept on a stored upload.
+SUPPORTED_SUFFIXES: Final = frozenset(
+    {
+        ".aac",
+        ".avi",
+        ".flac",
+        ".m4a",
+        ".mkv",
+        ".mov",
+        ".mp3",
+        ".mp4",
+        ".ogg",
+        ".opus",
+        ".wav",
+        ".webm",
+        ".wma",
+    }
+)
+
+MIN_DURATION_SECONDS: Final = 1.0
+PROBE_TIMEOUT_SECONDS: Final = 30
+# Reading through a file without decoding it, to find its duration.
+MEASURE_TIMEOUT_SECONDS: Final = 120
+
+# Largest single memory allocation ffmpeg may make. Filling a gap in the audio
+# timestamps allocates the whole gap at once, so a tiny file with a ten hour
+# gap would otherwise take several gigabytes. 512 MiB is room for a gap of
+# more than four hours at 16 kHz mono.
+MAX_ALLOC_BYTES: Final = 512 * 1024 * 1024
+
+# ffmpeg logs this, and still exits 0, when it could not fill such a gap.
+_GAP_NOT_FILLED: Final = "Failed to compensate"
+
+_STDERR_LOG_CHARS: Final = 500
+_UNREADABLE_FILE: Final = (
+    "The file could not be read as a supported audio or video file"
+)
+# Difference between source and prepared duration that is worth a warning.
+_DURATION_WARNING_SECONDS: Final = 0.5
 
 
 @dataclass(frozen=True)
@@ -78,7 +99,8 @@ class AudioInfo:
         codec (str): Audio codec name.
         bit_rate (int | None): Bit rate in bits per second.
         format_name (str): Container format name.
-        is_video (bool): Whether the file is a video container.
+        is_video (bool): Whether the file has a video track (cover art in an
+            audio file does not count).
     """
 
     duration_seconds: float
@@ -90,24 +112,60 @@ class AudioInfo:
     is_video: bool
 
 
-class AudioConverter:
-    """FFmpeg wrapper for audio format conversion and extraction.
+class _ProbeStream(BaseModel):
+    """The fields read from one stream in ffprobe's JSON report."""
 
-    This class provides methods for:
-    - Probing audio file information
-    - Extracting audio from video files
-    - Converting audio to optimal format for ASR
+    codec_type: str = ""
+    codec_name: str = "unknown"
+    sample_rate: int = 0
+    channels: int = 0
+    bit_rate: int | None = None
+    duration: float | None = None
+    disposition: dict[str, int] = Field(default_factory=dict)
+
+
+class _ProbeFormat(BaseModel):
+    """The fields read from the container section of ffprobe's JSON report."""
+
+    format_name: str = "unknown"
+    duration: float | None = None
+    bit_rate: int | None = None
+
+
+class _ProbeReport(BaseModel):
+    """ffprobe's JSON report, reduced to what is used here."""
+
+    streams: list[_ProbeStream] = Field(default_factory=list[_ProbeStream])
+    format: _ProbeFormat = Field(default_factory=_ProbeFormat)
+
+
+def _file_argument(path: Path) -> str:
+    """Spell a path so that ffmpeg can only treat it as a local file.
 
     Args:
-        temp_dir (str | None): Directory for temporary files. Defaults to settings value.
-        target_sample_rate (int | None): Target sample rate for conversion. Defaults to 16000.
-        target_channels (int | None): Target number of channels. Defaults to 1 (mono).
+        path (Path): Path to read or write.
+
+    Returns:
+        str: The absolute path with the ``file:`` protocol prefix.
+    """
+    return f"file:{path.resolve()}"
+
+
+class AudioConverter:
+    """FFmpeg wrapper that probes uploads and prepares them for transcription.
+
+    Args:
+        temp_dir (str | None): Directory for temporary files. Defaults to the
+            settings value.
+        target_sample_rate (int | None): Sample rate of prepared audio.
+            Defaults to 16000.
+        target_channels (int | None): Channels of prepared audio. Defaults to 1
+            (mono).
 
     Example:
         >>> converter = AudioConverter()
-        >>> info = converter.probe("/path/to/audio.mp3")
-        >>> print(f"Duration: {info.duration_seconds}s")
-        >>> output_path = converter.convert_for_asr("/path/to/video.mp4")
+        >>> prepared = converter.prepare("/path/to/video.mp4")
+        >>> print(prepared.path, prepared.duration_seconds)
     """
 
     def __init__(
@@ -128,6 +186,9 @@ class AudioConverter:
     def probe(self, file_path: str | Path) -> AudioInfo:
         """Probe an audio/video file to get its properties.
 
+        A file whose header states no duration (common for WebM recorded in a
+        browser) is measured by reading through its audio packets.
+
         Args:
             file_path (str | Path): Path to the audio or video file.
 
@@ -135,354 +196,69 @@ class AudioConverter:
             AudioInfo: AudioInfo containing file properties.
 
         Raises:
-            ValidationError: If the file cannot be probed or has no audio.
-            AudioProcessorError: If FFprobe fails.
+            ValidationError: If the file is missing, is not a supported media
+                file, or has no audio track.
+            AudioProcessorError: If FFprobe cannot be run or its report cannot
+                be read.
         """
         file_path = Path(file_path)
 
         if not file_path.exists():
-            msg = f"File not found: {file_path}"
-            raise ValidationError(msg, field="file_path", value=str(file_path))
+            msg = "File not found"
+            raise ValidationError(msg, field="file_path")
 
-        # Run ffprobe to get file information
-        cmd = [
-            "ffprobe",
-            "-v",
-            "quiet",
-            "-print_format",
-            "json",
-            "-show_format",
-            "-show_streams",
-            str(file_path),
-        ]
-
-        try:
-            result = subprocess.run(  # noqa: S603
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=30,
-                check=False,
-            )
-        except subprocess.TimeoutExpired as e:
-            msg = f"FFprobe timed out for file: {file_path}"
-            raise AudioProcessorError(msg) from e
-        except FileNotFoundError as e:
-            msg = "FFprobe not found. Please install FFmpeg."
-            raise AudioProcessorError(msg) from e
-
+        # #CRITICAL: ExternalResources: ffprobe reads an uploaded file; it must
+        # be installed, answer in time and open nothing but that file.
+        # #VERIFY: _run handles a missing binary and a timeout, and
+        # INPUT_RESTRICTIONS limits what can be opened.
+        result = self._run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                *INPUT_RESTRICTIONS,
+                "-print_format",
+                "json",
+                "-show_format",
+                "-show_streams",
+                _file_argument(file_path),
+            ],
+            timeout=PROBE_TIMEOUT_SECONDS,
+        )
         if result.returncode != 0:
-            msg = f"FFprobe failed: {result.stderr}"
-            raise AudioProcessorError(msg)
+            self._log_failure("probe", result)
+            raise ValidationError(
+                _UNREADABLE_FILE, field="file", error_code="INVALID_FILE_TYPE"
+            )
 
         try:
-            probe_data = json.loads(result.stdout)
-        except json.JSONDecodeError as e:
-            msg = f"Failed to parse FFprobe output: {e}"
-            raise AudioProcessorError(msg) from e
+            report = _ProbeReport.model_validate_json(result.stdout)
+        except PydanticValidationError as e:
+            msg = "Failed to parse FFprobe output"
+            raise AudioProcessorError(msg, operation="probe") from e
 
-        # Find audio and video streams
-        audio_stream, video_stream = self._find_streams(probe_data)
+        audio = next((s for s in report.streams if s.codec_type == "audio"), None)
+        if audio is None:
+            msg = "No audio stream found in the file"
+            raise ValidationError(msg, field="file", error_code="INVALID_FILE_TYPE")
+        is_video = any(
+            s.codec_type == "video" and not s.disposition.get("attached_pic")
+            for s in report.streams
+        )
 
-        if audio_stream is None:
-            msg = f"No audio stream found in file: {file_path}"
-            raise ValidationError(msg, field="file_path", value=str(file_path))
-
-        # Extract format information
-        format_info = probe_data.get("format", {})
-
-        # Get duration - try format first, then stream
-        duration = float(format_info.get("duration", 0))
-        if duration == 0:
-            duration = float(audio_stream.get("duration", 0))
-
-        # Get bit rate
-        bit_rate_str = audio_stream.get("bit_rate") or format_info.get("bit_rate")
-        bit_rate = int(bit_rate_str) if bit_rate_str else None
+        duration = report.format.duration or audio.duration
+        if not duration:
+            duration = self._measure_duration(file_path)
 
         return AudioInfo(
             duration_seconds=duration,
-            sample_rate=int(audio_stream.get("sample_rate", 0)),
-            channels=int(audio_stream.get("channels", 0)),
-            codec=audio_stream.get("codec_name", "unknown"),
-            bit_rate=bit_rate,
-            format_name=format_info.get("format_name", "unknown"),
-            is_video=video_stream is not None,
+            sample_rate=audio.sample_rate,
+            channels=audio.channels,
+            codec=audio.codec_name,
+            bit_rate=audio.bit_rate or report.format.bit_rate,
+            format_name=report.format.format_name,
+            is_video=is_video,
         )
-
-    def detect_format(
-        self,
-        file_path: str | Path,
-        content_type: str | None = None,
-    ) -> AudioFormat:
-        """Detect the audio format of a file.
-
-        Args:
-            file_path (str | Path): Path to the file.
-            content_type (str | None): Optional MIME type from upload.
-
-        Returns:
-            AudioFormat: Detected AudioFormat.
-
-        Raises:
-            ValidationError: If format cannot be detected or is unsupported.
-        """
-        file_path = Path(file_path)
-
-        # Try MIME type first
-        if content_type and content_type in MIME_TYPE_MAP:
-            return MIME_TYPE_MAP[content_type]
-
-        # Try file extension
-        ext = file_path.suffix.lower()
-        if ext in EXTENSION_MAP:
-            return EXTENSION_MAP[ext]
-
-        # Try probing the file
-        try:
-            info = self.probe(file_path)
-            fmt = self._format_from_codec(
-                info.codec.lower(), info.format_name.lower(), info.is_video
-            )
-            if fmt is not None:
-                return fmt
-        except AudioProcessorError:
-            pass
-
-        msg = f"Unsupported or undetectable audio format: {file_path}"
-        raise ValidationError(msg, field="file_path", value=str(file_path))
-
-    def is_video(self, file_path: str | Path) -> bool:
-        """Check if a file is a video container.
-
-        Args:
-            file_path (str | Path): Path to the file.
-
-        Returns:
-            bool: True if the file is a video container.
-        """
-        try:
-            info = self.probe(file_path)
-        except (ValidationError, AudioProcessorError):
-            return False
-        else:
-            return info.is_video
-
-    def _find_streams(
-        self,
-        probe_data: dict[str, Any],  # pyright: ignore[reportExplicitAny]
-    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:  # pyright: ignore[reportExplicitAny]
-        """Return the first audio and video streams from ffprobe data.
-
-        Args:
-            probe_data (dict[str, Any]): Parsed JSON output from ffprobe.
-
-        Returns:
-            tuple[dict[str, Any] | None, dict[str, Any] | None]: Tuple of (first audio stream dict or None, first video stream dict or None).
-        """
-        audio_stream: dict[str, Any] | None = None  # pyright: ignore[reportExplicitAny]
-        video_stream: dict[str, Any] | None = None  # pyright: ignore[reportExplicitAny]
-        for stream in probe_data.get("streams", []):
-            if stream.get("codec_type") == "audio" and audio_stream is None:
-                audio_stream = stream
-            elif stream.get("codec_type") == "video" and video_stream is None:
-                video_stream = stream
-        return audio_stream, video_stream
-
-    def _format_from_codec(
-        self,
-        codec: str,
-        format_name: str,
-        is_video: bool,
-    ) -> AudioFormat | None:
-        """Map probed codec/format names to an AudioFormat enum value.
-
-        Args:
-            codec (str): Codec name from ffprobe (lowercased).
-            format_name (str): Container format name from ffprobe (lowercased).
-            is_video (bool): Whether the file contains a video stream.
-
-        Returns:
-            AudioFormat | None: Matching AudioFormat, or None if no mapping is found.
-        """
-        audio_table: list[tuple[str, str, AudioFormat]] = [
-            ("mp3", "mp3", AudioFormat.MP3),
-            ("pcm", "wav", AudioFormat.WAV),
-            ("aac", "m4a", AudioFormat.M4A),
-            ("flac", "", AudioFormat.FLAC),
-            ("vorbis", "ogg", AudioFormat.OGG),
-        ]
-        for codec_kw, fmt_kw, audio_fmt in audio_table:
-            if codec_kw in codec or (fmt_kw and fmt_kw in format_name):
-                return audio_fmt
-        if is_video:
-            video_table: list[tuple[str, AudioFormat]] = [
-                ("mp4", AudioFormat.MP4),
-                ("mov", AudioFormat.MP4),
-                ("avi", AudioFormat.AVI),
-                ("matroska", AudioFormat.MKV),
-            ]
-            for fmt_kw, video_fmt in video_table:
-                if fmt_kw in format_name:
-                    return video_fmt
-        return None
-
-    def extract_audio(
-        self,
-        input_path: str | Path,
-        output_path: str | Path | None = None,
-    ) -> Path:
-        """Extract audio from a video file.
-
-        Args:
-            input_path (str | Path): Path to the video file.
-            output_path (str | Path | None): Optional output path. If not provided, a temp file is created.
-
-        Returns:
-            Path: Path to the extracted audio file.
-
-        Raises:
-            AudioProcessorError: If extraction fails.
-        """
-        input_path = Path(input_path)
-
-        if output_path is None:
-            with tempfile.NamedTemporaryFile(
-                suffix=".wav", dir=self.temp_dir, delete=False
-            ) as temp_file:
-                output_path = Path(temp_file.name)
-        else:
-            output_path = Path(output_path)
-
-        logger.info(
-            "extracting_audio",
-            input_path=str(input_path),
-            output_path=str(output_path),
-        )
-
-        # FFmpeg command to extract audio
-        cmd = [
-            "ffmpeg",
-            "-i",
-            str(input_path),
-            "-vn",  # No video
-            "-acodec",
-            "pcm_s16le",  # 16-bit PCM
-            "-ar",
-            str(self.target_sample_rate),
-            "-ac",
-            str(self.target_channels),
-            "-y",  # Overwrite output
-            str(output_path),
-        ]
-
-        try:
-            result = subprocess.run(  # noqa: S603
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=settings.job_timeout_seconds,
-                check=False,
-            )
-        except subprocess.TimeoutExpired as e:
-            msg = f"Audio extraction timed out for: {input_path}"
-            raise AudioProcessorError(msg) from e
-        except FileNotFoundError as e:
-            msg = "FFmpeg not found. Please install FFmpeg."
-            raise AudioProcessorError(msg) from e
-
-        if result.returncode != 0:
-            msg = f"Audio extraction failed: {result.stderr}"
-            raise AudioProcessorError(msg)
-
-        logger.info(
-            "audio_extracted",
-            input_path=str(input_path),
-            output_path=str(output_path),
-        )
-
-        return output_path
-
-    def convert_for_asr(
-        self,
-        input_path: str | Path,
-        output_path: str | Path | None = None,
-    ) -> Path:
-        """Convert audio file to optimal format for ASR processing.
-
-        Converts to 16kHz mono WAV PCM, which is optimal for Deepgram and other
-        ASR services.
-
-        Args:
-            input_path (str | Path): Path to the input audio/video file.
-            output_path (str | Path | None): Optional output path. If not provided, a temp file is created.
-
-        Returns:
-            Path: Path to the converted audio file.
-
-        Raises:
-            AudioProcessorError: If conversion fails.
-        """
-        input_path = Path(input_path)
-
-        if output_path is None:
-            with tempfile.NamedTemporaryFile(
-                suffix=".wav", dir=self.temp_dir, delete=False
-            ) as temp_file:
-                output_path = Path(temp_file.name)
-        else:
-            output_path = Path(output_path)
-
-        logger.info(
-            "converting_for_asr",
-            input_path=str(input_path),
-            output_path=str(output_path),
-            target_sample_rate=self.target_sample_rate,
-            target_channels=self.target_channels,
-        )
-
-        # FFmpeg command to convert to ASR-optimal format
-        cmd = [
-            "ffmpeg",
-            "-i",
-            str(input_path),
-            "-vn",  # No video
-            "-acodec",
-            "pcm_s16le",  # 16-bit PCM
-            "-ar",
-            str(self.target_sample_rate),  # Target sample rate
-            "-ac",
-            str(self.target_channels),  # Target channels
-            "-y",  # Overwrite output
-            str(output_path),
-        ]
-
-        try:
-            result = subprocess.run(  # noqa: S603
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=settings.job_timeout_seconds,
-                check=False,
-            )
-        except subprocess.TimeoutExpired as e:
-            msg = f"Audio conversion timed out for: {input_path}"
-            raise AudioProcessorError(msg) from e
-        except FileNotFoundError as e:
-            msg = "FFmpeg not found. Please install FFmpeg."
-            raise AudioProcessorError(msg) from e
-
-        if result.returncode != 0:
-            msg = f"Audio conversion failed: {result.stderr}"
-            raise AudioProcessorError(msg)
-
-        logger.info(
-            "audio_converted",
-            input_path=str(input_path),
-            output_path=str(output_path),
-        )
-
-        return output_path
 
     def validate_file(
         self,
@@ -494,8 +270,10 @@ class AudioConverter:
 
         Args:
             file_path (str | Path): Path to the audio file.
-            max_size_bytes (int | None): Maximum file size in bytes. Defaults to settings value.
-            max_duration_seconds (float | None): Maximum duration in seconds. Defaults to settings.
+            max_size_bytes (int | None): Maximum file size in bytes. Defaults
+                to the settings value.
+            max_duration_seconds (float | None): Maximum duration in seconds.
+                Defaults to the settings value.
 
         Returns:
             AudioInfo: AudioInfo if validation passes.
@@ -505,38 +283,342 @@ class AudioConverter:
         """
         file_path = Path(file_path)
         max_size = max_size_bytes or settings.max_file_size_bytes
-        max_duration = max_duration_seconds or settings.max_duration_seconds
 
         # Check file exists
         if not file_path.exists():
-            msg = f"File not found: {file_path}"
-            raise ValidationError(msg, field="file_path", value=str(file_path))
+            msg = "File not found"
+            raise ValidationError(msg, field="file_path")
 
         # Check file size
         file_size = file_path.stat().st_size
         if file_size > max_size:
             msg = f"File size {file_size} exceeds maximum {max_size} bytes"
-            raise ValidationError(msg, field="file_size", value=file_size)
+            raise ValidationError(
+                msg,
+                field="file_size",
+                value=file_size,
+                error_code="FILE_TOO_LARGE",
+            )
 
-        # Probe the file
+        # Probe file for format and duration
         info = self.probe(file_path)
+        self._check_duration(
+            info.duration_seconds,
+            max_duration_seconds or settings.max_duration_seconds,
+        )
 
-        # Check duration
-        if info.duration_seconds > max_duration:
-            msg = f"Duration {info.duration_seconds}s exceeds maximum {max_duration}s"
-            raise ValidationError(
-                msg,
-                field="duration",
-                value=info.duration_seconds,
-            )
-
-        # Check minimum duration
-        if info.duration_seconds < 1.0:
-            msg = f"Duration {info.duration_seconds}s is too short (minimum 1 second)"
-            raise ValidationError(
-                msg,
-                field="duration",
-                value=info.duration_seconds,
-            )
+        logger.info(
+            "file_validated",
+            file_path=str(file_path),
+            duration=info.duration_seconds,
+            format=info.format_name,
+        )
 
         return info
+
+    def prepare(
+        self,
+        input_path: str | Path,
+        output_path: str | Path | None = None,
+        *,
+        timeout_seconds: float | None = None,
+    ) -> PreparedAudio:
+        """Write the FLAC file that is sent to a speech-to-text vendor.
+
+        The output is 16 kHz mono 16-bit FLAC of the first audio track. It
+        covers the whole source timeline: a track that starts late or has gaps
+        is padded with silence, so a time in the output is the same time in the
+        source. Loudness is not changed. With one FFmpeg build the same source
+        always gives the same bytes, which lets a stored vendor response be
+        matched to its audio. An FFmpeg failure raises AudioProcessorError, and
+        no output file is left behind.
+
+        Args:
+            input_path (str | Path): Path to the source audio or video file.
+            output_path (str | Path | None): Where to write the FLAC. A new file
+                in the temporary directory is used when not given.
+            timeout_seconds (float | None): Longest the conversion may run.
+                Defaults to the job time budget from settings.
+
+        Returns:
+            PreparedAudio: The prepared file with its digest, duration and size.
+                The caller owns the file and deletes it.
+
+        Raises:
+            ValidationError: If the source is not a supported media file, has no
+                audio, is shorter than one second or longer than the limit.
+        """
+        input_path = Path(input_path)
+        max_duration = settings.max_duration_seconds
+
+        source = self.probe(input_path)
+        # Refuse an over-long recording before spending time converting it.
+        if source.duration_seconds > max_duration:
+            self._check_duration(source.duration_seconds, max_duration)
+
+        if output_path is None:
+            handle, name = tempfile.mkstemp(suffix=".flac", dir=self.temp_dir)
+            os.close(handle)
+            target = Path(name)
+        else:
+            target = Path(output_path)
+            if target.resolve() == input_path.resolve():
+                msg = "The output path must differ from the input path"
+                raise ValidationError(msg, field="output_path")
+
+        logger.info(
+            "preparing_audio",
+            input_path=str(input_path),
+            output_path=str(target),
+        )
+
+        finished = False
+        try:
+            # One second past the limit is enough to show that it was exceeded.
+            self._write_flac(
+                input_path,
+                target,
+                limit_seconds=max_duration + 1,
+                timeout_seconds=timeout_seconds or settings.job_timeout_seconds,
+            )
+            written = self.probe(target)
+            self._check_duration(written.duration_seconds, max_duration)
+            with target.open("rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            prepared = PreparedAudio(
+                path=target,
+                sha256=digest,
+                duration_seconds=written.duration_seconds,
+                sample_rate=written.sample_rate,
+                channels=written.channels,
+                size_bytes=target.stat().st_size,
+            )
+            finished = True
+        finally:
+            if not finished:
+                target.unlink(missing_ok=True)
+
+        difference = prepared.duration_seconds - source.duration_seconds
+        if abs(difference) > _DURATION_WARNING_SECONDS:
+            logger.warning(
+                "prepared_audio_duration_differs",
+                source_seconds=source.duration_seconds,
+                prepared_seconds=prepared.duration_seconds,
+            )
+        logger.info(
+            "audio_prepared",
+            output_path=str(target),
+            duration_seconds=prepared.duration_seconds,
+            size_bytes=prepared.size_bytes,
+        )
+        return prepared
+
+    def _write_flac(
+        self,
+        source: Path,
+        target: Path,
+        *,
+        limit_seconds: float,
+        timeout_seconds: float,
+    ) -> None:
+        """Run the one conversion command.
+
+        Args:
+            source (Path): Source media file.
+            target (Path): FLAC file to write.
+            limit_seconds (float): Longest output to write.
+            timeout_seconds (float): Seconds before ffmpeg is stopped.
+
+        Raises:
+            AudioProcessorError: If FFmpeg fails or cannot keep the timeline.
+        """
+        # Downmix and resample first: the last filter then fills a late start
+        # or a gap with 16 kHz mono samples, which needs far less memory.
+        # #ASSUME: DataIntegrity: aresample pads from time 0 of the container,
+        # which is where players and vendors count from.
+        # #VERIFY: late-audio and gap tests, tests/integration/test_audio_prepare.py.
+        filters = ",".join(
+            (
+                f"aresample={self.target_sample_rate}",
+                f"aformat=sample_fmts=s16:channel_layouts={self.target_channels}c",
+                "aresample=async=1:first_pts=0",
+            )
+        )
+        # #CRITICAL: ExternalResources: ffmpeg reads an uploaded file; it must
+        # be installed, finish in time and open nothing but that file.
+        # #VERIFY: _run handles a missing binary and a timeout, and
+        # INPUT_RESTRICTIONS limits what can be opened.
+        result = self._run(
+            [
+                "ffmpeg",
+                "-hide_banner",
+                "-nostdin",
+                "-v",
+                "error",
+                "-max_alloc",
+                str(MAX_ALLOC_BYTES),
+                "-y",
+                *INPUT_RESTRICTIONS,
+                "-i",
+                _file_argument(source),
+                "-map",
+                "0:a:0",
+                "-vn",
+                "-sn",
+                "-dn",
+                "-af",
+                filters,
+                "-c:a",
+                "flac",
+                "-sample_fmt",
+                "s16",
+                "-map_metadata",
+                "-1",
+                "-t",
+                f"{limit_seconds:.3f}",
+                "-f",
+                "flac",
+                _file_argument(target),
+            ],
+            timeout=timeout_seconds,
+        )
+        if result.returncode != 0:
+            self._log_failure("prepare", result)
+            msg = "Audio conversion failed"
+            raise AudioProcessorError(msg, operation="prepare")
+        if _GAP_NOT_FILLED in result.stderr:
+            self._log_failure("prepare", result)
+            msg = "Audio conversion failed: a timestamp gap is too large to fill"
+            raise AudioProcessorError(msg, operation="prepare")
+
+    def _measure_duration(self, file_path: Path) -> float:
+        """Find where the first audio track ends by reading its packets.
+
+        Nothing is decoded, so this is fast even for long recordings.
+
+        Args:
+            file_path (Path): Media file whose header states no duration.
+
+        Returns:
+            float: End of the audio in seconds, 0.0 if there is no audio data.
+
+        Raises:
+            ValidationError: If the file cannot be read through.
+        """
+        # #CRITICAL: ExternalResources: ffmpeg reads an uploaded file here too.
+        # #VERIFY: same INPUT_RESTRICTIONS and timeout handling as the probe.
+        result = self._run(
+            [
+                "ffmpeg",
+                "-hide_banner",
+                "-nostdin",
+                "-v",
+                "error",
+                "-nostats",
+                *INPUT_RESTRICTIONS,
+                "-i",
+                _file_argument(file_path),
+                "-map",
+                "0:a:0",
+                "-c",
+                "copy",
+                "-f",
+                "null",
+                "-progress",
+                "pipe:1",
+                "-",
+            ],
+            timeout=MEASURE_TIMEOUT_SECONDS,
+        )
+        if result.returncode != 0:
+            self._log_failure("measure_duration", result)
+            raise ValidationError(
+                _UNREADABLE_FILE, field="file", error_code="INVALID_FILE_TYPE"
+            )
+        positions = [
+            int(value)
+            for key, _, value in (
+                line.partition("=") for line in result.stdout.splitlines()
+            )
+            if key == "out_time_us" and value.isdigit()
+        ]
+        return max(positions, default=0) / 1_000_000
+
+    def _check_duration(self, duration: float, max_duration: float) -> None:
+        """Reject audio that is too short or too long.
+
+        Args:
+            duration (float): Duration in seconds.
+            max_duration (float): Longest accepted duration in seconds.
+
+        Raises:
+            ValidationError: If the duration is out of range.
+        """
+        if duration > max_duration:
+            msg = f"Duration {duration:.1f}s exceeds maximum {max_duration:.1f}s"
+            raise ValidationError(
+                msg, field="duration", value=duration, error_code="FILE_TOO_LARGE"
+            )
+        if duration < MIN_DURATION_SECONDS:
+            msg = f"Duration {duration:.1f}s is too short (minimum 1s)"
+            raise ValidationError(
+                msg, field="duration", value=duration, error_code="FILE_TOO_SHORT"
+            )
+
+    def _run(
+        self,
+        command: list[str],
+        *,
+        timeout: float,
+    ) -> subprocess.CompletedProcess[str]:
+        """Run ffmpeg or ffprobe and capture its output.
+
+        Args:
+            command (list[str]): Program name and arguments.
+            timeout (float): Seconds before the program is stopped.
+
+        Returns:
+            subprocess.CompletedProcess[str]: The finished process, whatever its
+                exit code.
+
+        Raises:
+            AudioProcessorError: If the program is missing or times out.
+        """
+        tool = "FFprobe" if command[0] == "ffprobe" else "FFmpeg"
+        try:
+            return subprocess.run(  # noqa: S603
+                command,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as e:
+            msg = f"{tool} timed out"
+            raise AudioProcessorError(msg, operation=command[0]) from e
+        except FileNotFoundError as e:
+            msg = f"{tool} not found. Please install FFmpeg."
+            raise AudioProcessorError(msg, operation=command[0]) from e
+
+    def _log_failure(
+        self,
+        operation: str,
+        result: subprocess.CompletedProcess[str],
+    ) -> None:
+        """Log the end of the program's error output for operators.
+
+        The output holds server paths, so it is logged and never put into an
+        error message that a client can read.
+
+        Args:
+            operation (str): Step that failed.
+            result (subprocess.CompletedProcess[str]): The finished process.
+        """
+        logger.warning(
+            "media_tool_failed",
+            operation=operation,
+            returncode=result.returncode,
+            stderr_tail=result.stderr[-_STDERR_LOG_CHARS:],
+        )
