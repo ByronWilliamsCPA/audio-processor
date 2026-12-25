@@ -48,6 +48,13 @@ pytest.importorskip("a_module_that_does_not_exist")
 def test_never_collected():
     raise AssertionError("never runs")
 """
+_NEVER_RUN = """
+import pytest
+
+@pytest.mark.xfail(run=False, reason="ffmpeg is not installed")
+def test_never_runs():
+    raise AssertionError("never runs")
+"""
 _EXPECTED_FAILURE = """
 import pytest
 
@@ -84,8 +91,9 @@ def _run(
         (_IN_THE_TEST, "no server"),
         (_IN_A_FIXTURE, "redis-server is not installed"),
         (_WHOLE_MODULE, "a_module_that_does_not_exist"),
+        (_NEVER_RUN, "ffmpeg is not installed"),
     ],
-    ids=["skipif", "skip", "fixture", "module"],
+    ids=["skipif", "skip", "fixture", "module", "xfail-not-run"],
 )
 def test_a_skip_fails_the_run_where_services_are_required(
     pytester: pytest.Pytester,
