@@ -96,12 +96,12 @@ def test_content_types_cannot_be_changed_by_a_caller():
 
 def test_text_has_the_notice_and_one_line_per_turn():
     artifacts = render_artifacts(meeting(), make_context())
+    first_turn = " ".join(u.text for u in meeting().utterances[:2])
 
     assert artifacts["transcript.txt"].splitlines() == [
         DRAFT_NOTICE,
         "",
-        "[00:00:00] Speaker 1: Good morning. I call the meeting to order. "
-        "Our first item is the annual review.",
+        f"[00:00:00] Speaker 1: {first_turn}",
         "[00:00:09] Speaker 2: The fund returned 4.7% net of fees.",
         "[00:00:14] Speaker 1: Thank you, Commissioner Okonkwo.",
     ]
