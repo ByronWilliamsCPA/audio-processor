@@ -4,22 +4,17 @@
 
 ## Service initialization pattern
 
-Services are instantiated once and injected via FastAPI dependency injection or direct import.
-Constructor parameters come from `settings` (Pydantic Settings); do not accept raw env-var strings.
-
-```python
-class MyService:
-    def __init__(self, api_key: str | None = None) -> None:
-        self.api_key = api_key or settings.my_service_api_key.get_secret_value()
-```
+Services are plain functions, or small classes such as `AudioConverter` and `QualityAssessor`, imported from their
+module and called by the stages in `jobs/pipeline.py`. Configuration comes from `settings` (Pydantic Settings); do not
+accept raw env-var strings. The speech-to-text vendors are not here: they live in `audio_processor.asr`.
 
 ## Method conventions
 
 - Synchronous CPU-bound methods: plain `def`.
-- I/O-bound methods that call external APIs or read files: `def` wrapping a sync SDK (current pattern) or `async def` if the SDK supports it.
+- I/O-bound methods: `def` for file and subprocess work, `async def` for network calls made with `httpx`.
 - Raise `ExternalServiceError` (from `core.exceptions`) on network failures; never let SDK exceptions propagate raw to the caller.
 
-## Caller-side rule for async contexts (binding — see ADR-003)
+## Caller-side rule for async contexts (binding; see ADR-003)
 
 Any `async def` (route handler, ARQ task, lifespan hook) calling a service method
 that shells out, does CPU-bound audio work, or performs blocking I/O MUST dispatch
@@ -32,11 +27,11 @@ Full contract (placement table, deadline budget, cancellation guarantees):
 ## RAD tagging (mandatory for this layer)
 
 All methods that call external APIs or read files must carry `#CRITICAL: ExternalResources` tags.
-See `deepgram_client.py` for the established pattern.
+See `audio_converter.py` for the established pattern.
 
 ## Adding a new service
 
 1. Create `my_service.py` in this directory.
 2. Add `#CRITICAL` RAD tags at every external call site.
-3. Add the service to `src/audio_processor/services/__init__.py` exports.
-4. Write unit tests under `tests/unit/services/` with all external calls mocked.
+3. List it in the docstring of `services/__init__.py`, which imports nothing on purpose.
+4. Write unit tests as `tests/unit/test_<area>.py` with all external calls mocked.
