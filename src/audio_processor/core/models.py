@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from decimal import Decimal  # noqa: TC003 - Required at runtime for Pydantic
 from enum import StrEnum
+from pathlib import Path  # noqa: TC003 - Required at runtime for Pydantic
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -182,6 +183,37 @@ class AudioQualityMetrics(BaseModel):
     quality_score: float = Field(ge=0.0, le=1.0)
     quality_level: QualityLevel
     warnings: tuple[str, ...] = Field(default_factory=tuple)
+
+
+# =============================================================================
+# Prepared Audio
+# =============================================================================
+
+
+class PreparedAudio(BaseModel):
+    """The single audio file that is sent to a speech-to-text vendor.
+
+    It covers the full source timeline, so vendor timestamps refer to positions
+    in the source recording.
+
+    Attributes:
+        model_config: Pydantic model configuration.
+        path (Path): Location of the prepared file.
+        sha256 (str): Hex digest of the prepared file's bytes.
+        duration_seconds (float): Duration of the prepared audio.
+        sample_rate (int): Sample rate in Hz.
+        channels (int): Number of channels.
+        size_bytes (int): Size of the prepared file.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    path: Path
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    duration_seconds: float = Field(gt=0.0)
+    sample_rate: int = Field(gt=0)
+    channels: int = Field(gt=0)
+    size_bytes: int = Field(gt=0)
 
 
 # =============================================================================
