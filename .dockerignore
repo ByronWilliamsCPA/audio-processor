@@ -14,6 +14,11 @@
 # =============================================================================
 __pycache__/
 *.py[cod]
+# Patterns here match from the context root only, so repeat them for src/.
+**/__pycache__
+**/*.py[cod]
+**/.env*
+**/CLAUDE.md
 *$py.class
 *.so
 .Python
