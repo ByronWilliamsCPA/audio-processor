@@ -1,4 +1,4 @@
-"""Uploads must not choose which decoders are handed their bytes.
+"""Uploads must not choose which decoders are handed their packets.
 
 An APE tag at the end of an AAC file adds a "cover picture" in any picture
 format, chosen by a file name inside the tag, and a Matroska file can name a
@@ -150,6 +150,41 @@ def _pgs_subtitles(
         assert data.count(old) == 1
         data = data.replace(old, new)
     path.write_bytes(data)
+    return path
+
+
+def _vobsub_subtitles(
+    make_media: Callable[..., Path],
+    tmp_path: Path,
+    size: str,
+    inputs: tuple[str, ...],
+    codecs: tuple[str, ...] = (),
+) -> Path:
+    """Build a Matroska file with a VobSub track whose header states ``size``.
+
+    A text track is written as ASS, which has a header, then renamed, and that
+    header replaced by the one a VobSub track has.
+
+    Args:
+        make_media (Callable[..., Path]): Media generator.
+        tmp_path (Path): Test directory.
+        size (str): Picture size the header states, as ``WIDTHxHEIGHT``.
+        inputs (tuple[str, ...]): ffmpeg inputs for the other tracks.
+        codecs (tuple[str, ...]): ffmpeg encoder options for those tracks.
+
+    Returns:
+        Path: The file.
+    """
+    text = tmp_path / "subtitles.srt"
+    text.write_text("1\n00:00:00,500 --> 00:00:02,000\nhello\n")
+    path = make_media("vobsub.mkv", *inputs, "-i", str(text), *codecs, "-c:s", "ass")
+    data = path.read_bytes()
+    start = data.index(b"[Script Info]")
+    end = data.index(b"Effect, Text", start)
+    header = f"size: {size}\n".encode().ljust(end - start, b"\n")
+    data = data[:start] + header + data[end:]
+    assert data.count(b"S_TEXT/ASS") == 1
+    path.write_bytes(data.replace(b"S_TEXT/ASS", b"S_VOBSUB\0\0"))
     return path
 
 
@@ -665,3 +700,68 @@ def test_bitmap_subtitles_next_to_video_change_nothing(
     source = _pgs_subtitles(make_media, tmp_path, (*TONE, *MOVING), codecs)
 
     _assert_same_without_the_lists(converter, source, monkeypatch, is_video=True)
+
+
+# ffprobe cannot describe this file unless the second list lets it start the
+# VobSub decoder, so a narrower second list would reject DVD rips.
+def test_vobsub_subtitles_next_to_video_change_nothing(
+    make_media: Callable[..., Path],
+    converter: AudioConverter,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    codecs = ("-c:v", "libx264", "-c:a", "aac")
+    source = _vobsub_subtitles(
+        make_media, tmp_path, "720x480", (*TONE, *MOVING), codecs
+    )
+
+    _assert_same_without_the_lists(converter, source, monkeypatch, is_video=True)
+
+
+def test_a_subtitle_decoder_still_reads_the_track_header(
+    make_media: Callable[..., Path], tmp_path: Path
+) -> None:
+    """The limit of the restriction, as docs/known-vulnerabilities.md states it.
+
+    ffprobe gives up on a file unless it can start a decoder for every stream,
+    and starting a subtitle decoder reads the track's header from the upload.
+    No packet follows, but the header does reach the decoder.
+    """
+    upload = _vobsub_subtitles(make_media, tmp_path, "99999x99999", TONE)
+    # Only a VobSub decoder that was handed this header can complain about it.
+    complaint = "Picture size 99999x99999 is invalid"
+
+    def errors(restrictions: tuple[str, ...]) -> str:
+        command = ["ffprobe", "-v", "error", *restrictions, "-show_streams"]
+        return _RUN(
+            [*command, f"file:{upload}"], capture_output=True, text=True, check=False
+        ).stderr
+
+    assert complaint in errors(audio_converter._probe_restrictions())
+    assert complaint not in errors(audio_converter._decode_restrictions())
+
+
+def test_a_cover_in_a_refused_format_changes_no_audio(
+    make_media: Callable[..., Path],
+    converter: AudioConverter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only the duration estimated for such a file may differ, not its audio."""
+    source = make_media("cover.aac", *TONE, "-c:a", "aac")
+    with source.open("ab") as handle:
+        handle.write(_ape_picture("cover.ppm", _pictures()["ppm"]))
+
+    def take() -> tuple[bool, str]:
+        info = converter.validate_file(source)
+        prepared = converter.prepare(source)
+        digest = hashlib.sha256(prepared.path.read_bytes()).hexdigest()
+        prepared.path.unlink()
+        return info.is_video, digest
+
+    limited = take()
+    with monkeypatch.context() as patch:
+        _without_decoder_lists(patch)
+        unlimited = take()
+
+    assert limited == unlimited
+    assert not limited[0]
