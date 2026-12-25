@@ -122,6 +122,10 @@ def test_without_allowed_hosts_callbacks_are_off(
         "ingest.example:port",
         "ingest.example:70000",
         "a" * 70 + ".example",
+        # Encoded one way here and another when sent: the first would allow
+        # fass.example, a different domain, and refuse the one written.
+        "fa\u00df.example",
+        "ex\u200dample.example",
     ],
 )
 def test_a_host_list_that_cannot_be_read_stops_startup(value: str) -> None:

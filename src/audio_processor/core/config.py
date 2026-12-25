@@ -19,7 +19,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 _CALLBACK_SECRET: Final = re.compile(r"[\x21-\x7e]{16,}")
 _HOST_ENTRY_FORM: Final = (
     "CALLBACK_ALLOWED_HOSTS is a comma-separated list of host or host:port "
-    "entries, without a scheme, a path or a wildcard"
+    "entries, without a scheme, a path or a wildcard; write an international "
+    "name in its xn-- form"
 )
 
 
@@ -48,6 +49,9 @@ def parse_callback_hosts(value: str) -> frozenset[tuple[str, int | None]]:
         host, port = parts.hostname, parts.port
         if (
             not host
+            # Encoded here and in the sender by different rules otherwise: one
+            # written with a sharp s would allow the domain with "ss".
+            or not entry.isascii()
             or parts.netloc != entry
             or "@" in entry
             or "*" in entry

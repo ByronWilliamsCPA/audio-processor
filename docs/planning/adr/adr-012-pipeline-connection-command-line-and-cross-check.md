@@ -39,9 +39,9 @@ them.
 
 ### Callbacks: where they may go
 
-- `CALLBACK_ALLOWED_HOSTS` lists exact host names, each with an optional port. There are no wildcards. An entry without a
-  port allows the default port only. An empty list turns callbacks off, and a submission with a `callback_url` is then
-  refused with `CALLBACKS_DISABLED`.
+- `CALLBACK_ALLOWED_HOSTS` lists exact host names, each with an optional port. There are no wildcards, and an
+  international name is written in its `xn--` form. An entry without a port allows the default port only. An empty list
+  turns callbacks off, and a submission with a `callback_url` is then refused with `CALLBACKS_DISABLED`.
 - Any other URL is refused at submission with `CALLBACK_URL_NOT_ALLOWED`, and checked again before each send.
 - The scheme is `https`. `CALLBACK_ALLOW_HTTP=true` also allows `http`. A user name or password in the URL is refused.
 - Redirects are not followed.
