@@ -8,6 +8,7 @@ the checks that branch protection requires, under exactly these names.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -61,7 +62,8 @@ def _bash(script: str, cwd: Path, env: dict[str, str]) -> int:
     return subprocess.run(  # noqa: S603 - the script is the workflow's own
         ["/usr/bin/env", "bash", "-e", str(path)],
         cwd=cwd,
-        env={"PATH": "/usr/local/bin:/usr/bin:/bin", **env},
+        # Only PATH is passed on: a gate must not depend on the test run.
+        env={"PATH": os.environ.get("PATH", os.defpath), **env},
         check=False,
     ).returncode
 
