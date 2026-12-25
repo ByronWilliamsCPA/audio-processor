@@ -656,10 +656,15 @@ duplicate `core-validation` job (PR #80), which left this required check with no
 1. In `validation-summary`, exit with an error when the result of `dead-code` or `link-check` is not `success`.
 2. Keep the findings of those tools advisory if wanted, so that only a crashed job blocks a merge. Say so in the summary text.
 3. Print "All validation checks passed!" only when that is true.
+4. Drop `--exclude-mail` from the link check. The lychee version that `lychee-action` installs rejects it with exit 2
+   and `fail: false` reports success, so no link was ever checked. Fail when the report counts no links.
+5. Use `uv sync --locked` in one job, so that a lock file that no longer matches `pyproject.toml` fails.
+6. Do not let the inline gate in `security-analysis.yml` accept a "skipped" result.
 
 **Affected Files**:
 
 - `{{cookiecutter.project_slug}}/.github/workflows/pr-validation.yml`
+- `{{cookiecutter.project_slug}}/.github/workflows/security-analysis.yml`
 
 ---
 

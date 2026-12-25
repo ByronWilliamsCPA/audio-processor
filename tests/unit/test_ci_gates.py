@@ -1,0 +1,134 @@
+"""The merge gates must be able to fail.
+
+Each test takes a shell script out of the workflow file and runs it with bash,
+so the script that is tested is the script CI runs. The four gate jobs report
+the checks that branch protection requires, under exactly these names.
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+from ruamel.yaml import YAML
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="the gates run bash on Linux runners"
+)
+
+_WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
+
+# Workflow file, job id, required check name, step that decides the result.
+_GATES = [
+    ("ci.yml", "gate", "CI Gate", "Aggregate CI result"),
+    (
+        "security-analysis.yml",
+        "security-gate-validation",
+        "Security Gate Validation",
+        "Check security scan results",
+    ),
+    (
+        "pr-validation.yml",
+        "validation-summary",
+        "Dependency & Standards Validation",
+        "Check validation results",
+    ),
+    ("reuse.yml", "gate", "Check REUSE Compliance", "Aggregate REUSE result"),
+]
+_GATE_IDS = [name for _, _, name, _ in _GATES]
+
+
+def _job(workflow: str, job: str) -> dict[str, Any]:
+    document = YAML(typ="safe").load((_WORKFLOWS / workflow).read_text("utf-8"))
+    return document["jobs"][job]
+
+
+def _step(job: dict[str, Any], name: str) -> dict[str, Any]:
+    return next(step for step in job["steps"] if step.get("name") == name)
+
+
+def _bash(script: str, cwd: Path, env: dict[str, str]) -> int:
+    path = cwd / "step.sh"
+    path.write_text(script, encoding="utf-8")
+    # The flags GitHub uses for a step that names no shell.
+    return subprocess.run(  # noqa: S603 - the script is the workflow's own
+        ["/usr/bin/env", "bash", "-e", str(path)],
+        cwd=cwd,
+        env={"PATH": "/usr/local/bin:/usr/bin:/bin", **env},
+        check=False,
+    ).returncode
+
+
+def _run_gate(
+    job: dict[str, Any], step_name: str, results: dict[str, str], cwd: Path
+) -> int:
+    def fill(text: str) -> str:
+        return re.sub(
+            r"\$\{\{\s*needs\.([\w-]+)\.result\s*\}\}",
+            lambda match: results[match.group(1)],
+            text,
+        )
+
+    step = _step(job, step_name)
+    env = {key: fill(value) for key, value in step.get("env", {}).items()}
+    env["GITHUB_STEP_SUMMARY"] = str(cwd / "summary.md")
+    return _bash(fill(step["run"]), cwd, env)
+
+
+@pytest.mark.parametrize(("workflow", "job_id", "name", "step"), _GATES, ids=_GATE_IDS)
+def test_a_gate_keeps_its_required_name_and_always_runs(
+    workflow: str, job_id: str, name: str, step: str
+) -> None:
+    job = _job(workflow, job_id)
+
+    assert job["name"] == name
+    # A skipped required check counts as passed, so the gate must not be skipped
+    # when a job it needs fails.
+    assert job["if"] == "always()"
+
+
+@pytest.mark.parametrize(("workflow", "job_id", "name", "step"), _GATES, ids=_GATE_IDS)
+def test_a_gate_passes_when_everything_it_needs_passed(
+    workflow: str, job_id: str, name: str, step: str, tmp_path: Path
+) -> None:
+    job = _job(workflow, job_id)
+
+    assert _run_gate(job, step, dict.fromkeys(job["needs"], "success"), tmp_path) == 0
+
+
+@pytest.mark.parametrize("result", ["failure", "cancelled", "skipped"])
+@pytest.mark.parametrize(("workflow", "job_id", "name", "step"), _GATES, ids=_GATE_IDS)
+def test_a_gate_fails_when_any_job_it_needs_did_not_succeed(
+    workflow: str, job_id: str, name: str, step: str, result: str, tmp_path: Path
+) -> None:
+    job = _job(workflow, job_id)
+
+    for needed in job["needs"]:
+        results = dict.fromkeys(job["needs"], "success") | {needed: result}
+        assert _run_gate(job, step, results, tmp_path) != 0, f"{needed}={result}"
+
+
+@pytest.mark.parametrize(
+    ("report", "passes"),
+    [
+        ("| Status | Count |\n|---|---|\n| 🔍 Total       | 276   |\n", True),
+        ("| 🔍 Total       | 0     |\n", False),
+        # What the action leaves behind when lychee itself could not start.
+        ("[Full Github Actions output](https://example.invalid/run)\n", False),
+    ],
+    ids=["checked", "nothing-checked", "no-report"],
+)
+def test_the_link_job_fails_unless_links_were_checked(
+    report: str, passes: bool, tmp_path: Path
+) -> None:
+    job = _job("pr-validation.yml", "link-check")
+    (tmp_path / "lychee").mkdir()
+    (tmp_path / "lychee" / "out.md").write_text(report, encoding="utf-8")
+
+    status = _bash(_step(job, "Check that links were checked")["run"], tmp_path, {})
+
+    assert (status == 0) is passes

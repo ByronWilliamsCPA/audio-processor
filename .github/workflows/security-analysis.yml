@@ -1,10 +1,11 @@
 ---
 # Security Analysis Workflow
-# Runs security scans including Bandit, pip-audit, OSV-Scanner, and CodeQL.
+# Runs Bandit and OSV-Scanner. pip-audit runs in the CI pipeline (ci.yml).
 #
 # Features:
 #   - Bandit static analysis for Python
-#   - pip-audit and OSV-Scanner for dependency vulnerability scanning
+#   - OSV-Scanner over uv.lock: it fails on any finding that osv-scanner.toml
+#     does not list, whatever its severity
 #   - Weekly scheduled scans
 name: Security Analysis
 
@@ -40,10 +41,7 @@ jobs:
       python-version: '3.12'
       fail-on-high: true
       fail-on-medium: false
-      run-codeql: true
-      run-dependency-review: true
       run-bandit: true
-      run-safety: false  # safety removed from deps; pip-audit covers vulnerability scanning
       run-osv: true
       no-build: false  # project uses hatchling build backend; uv must build the editable install
 
@@ -71,7 +69,8 @@ jobs:
         env:
           SECURITY_RESULT: ${{ needs.security.result }}
         run: |
-          if [ "$SECURITY_RESULT" = "success" ] || [ "$SECURITY_RESULT" = "skipped" ]; then
+          # Only success passes: a skipped scan has checked nothing.
+          if [ "$SECURITY_RESULT" = "success" ]; then
             echo "Security gate passed"
           else
             echo "Security gate FAILED: $SECURITY_RESULT"

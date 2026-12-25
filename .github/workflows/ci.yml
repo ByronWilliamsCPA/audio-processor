@@ -38,6 +38,10 @@ jobs:
       test-directory: 'tests'
       run-integration-tests: true
       run-security-tests: true
+      # A vulnerable dependency (pip-audit) or a high Bandit finding fails CI.
+      # This is the shared workflow's default, stated so that a change of the
+      # default cannot turn it off here.
+      fail-on-security-findings: true
       fail-on-llm-tags: false
       no-build: false  # project uses hatchling build backend; uv must build the editable install
 
