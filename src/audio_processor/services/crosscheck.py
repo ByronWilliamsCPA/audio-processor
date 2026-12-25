@@ -17,6 +17,7 @@ import unicodedata
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from difflib import SequenceMatcher
+from itertools import pairwise
 from typing import TYPE_CHECKING, Final, Literal
 
 from audio_processor.services.turns import speech_words
@@ -173,6 +174,10 @@ _PLAIN_NUMBER: Final = re.compile(r"\d+(\.\d+)?(st|nd|rd|th|s)?")
 _PLAN_NUMBERS: Final = frozenset({"401"})
 # Largest differing block, in table cells, that is paired exactly.
 _MAX_DP_CELLS: Final = 4000
+# A long transcript is aligned in pieces of at least this many tokens, cut where
+# a run of _ANCHOR_TOKENS occurs once in each transcript.
+_SEGMENT_TOKENS: Final = 300
+_ANCHOR_TOKENS: Final = 4
 # Two words further apart than this are never paired as one substitution.
 _MAX_PAIR_GAP_SECONDS: Final = 5.0
 
@@ -821,9 +826,6 @@ def _blocks(a: Sequence[Token], b: Sequence[Token]) -> list[tuple[int, ...]]:
     Returns:
         list[tuple[int, ...]]: ``(i1, i2, j1, j2, anchored)`` per block.
     """
-    # #ASSUME: timing: difflib over a whole two hour meeting (about 18,000
-    # words) takes a second or two on ordinary prose.
-    # #VERIFY: time compare_transcripts on real long transcripts.
     matcher = SequenceMatcher(
         None, [t.text for t in a], [t.text for t in b], autojunk=False
     )
@@ -839,6 +841,55 @@ def _blocks(a: Sequence[Token], b: Sequence[Token]) -> list[tuple[int, ...]]:
     return blocks
 
 
+def _unique_runs(tokens: Sequence[Token]) -> dict[tuple[str, ...], int]:
+    """Find the short runs of words that occur exactly once.
+
+    Args:
+        tokens (Sequence[Token]): One transcript.
+
+    Returns:
+        dict[tuple[str, ...], int]: Run to its position, in order of position.
+    """
+    first: dict[tuple[str, ...], int] = {}
+    repeated: set[tuple[str, ...]] = set()
+    for index in range(len(tokens) - _ANCHOR_TOKENS + 1):
+        run = tuple(t.text for t in tokens[index : index + _ANCHOR_TOKENS])
+        if first.setdefault(run, index) != index:
+            repeated.add(run)
+    return {run: index for run, index in first.items() if run not in repeated}
+
+
+def _segments(a: Sequence[Token], b: Sequence[Token]) -> list[tuple[int, ...]]:
+    """Cut two long transcripts where both clearly say the same thing.
+
+    difflib takes minutes on the words of a two hour meeting. A cut is made
+    only at a run that occurs once in each transcript at about the same time,
+    which any alignment would match anyway.
+
+    Args:
+        a (Sequence[Token]): Primary tokens.
+        b (Sequence[Token]): Secondary tokens.
+
+    Returns:
+        list[tuple[int, ...]]: ``(i1, i2, j1, j2)`` per piece, covering both.
+    """
+    cuts = [(0, 0)]
+    if max(len(a), len(b)) > _SEGMENT_TOKENS:
+        others = _unique_runs(b)
+        for run, i in _unique_runs(a).items():
+            j = others.get(run)
+            last_i, last_j = cuts[-1]
+            if (
+                j is not None
+                and i - last_i >= _SEGMENT_TOKENS
+                and j > last_j
+                and abs(a[i].start - b[j].start) <= _MAX_PAIR_GAP_SECONDS
+            ):
+                cuts.append((i, j))
+    cuts.append((len(a), len(b)))
+    return [(i1, i2, j1, j2) for (i1, j1), (i2, j2) in pairwise(cuts)]
+
+
 def align(a: Sequence[Token], b: Sequence[Token]) -> tuple[list[Position], int]:
     """Align two token lists.
 
@@ -852,7 +903,12 @@ def align(a: Sequence[Token], b: Sequence[Token]) -> tuple[list[Position], int]:
     """
     positions: list[Position] = []
     unpaired = 0
-    for i1, i2, j1, j2, anchored in _blocks(a, b):
+    blocks = [
+        (i1 + a0, i2 + a0, j1 + b0, j2 + b0, anchored)
+        for a0, a1, b0, b1 in _segments(a, b)
+        for i1, i2, j1, j2, anchored in _blocks(a[a0:a1], b[b0:b1])
+    ]
+    for i1, i2, j1, j2, anchored in blocks:
         left, right = a[i1:i2], b[j1:j2]
         if anchored:
             positions += [

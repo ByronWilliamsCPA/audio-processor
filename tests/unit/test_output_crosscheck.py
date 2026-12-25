@@ -114,6 +114,37 @@ def test_a_very_large_differing_block_is_still_reported():
     assert sum(len(p.b) for p in positions) == 90
 
 
+def spoken_names(count: int) -> list[str]:
+    """Distinct alphabetic words, so that every run of four is unique."""
+    letters = "abcdefghij"
+    return [
+        "w" + "".join(letters[int(digit)] for digit in str(1000 + n))
+        for n in range(count)
+    ]
+
+
+def test_a_long_transcript_is_compared_in_pieces_without_inventing_differences():
+    vocabulary = spoken_names(1500)
+    changed = list(vocabulary)
+    changed[299], changed[300], changed[901] = "xylophone", "quartz", "zephyr"
+    del changed[1200]
+
+    positions, unpaired = align(
+        normalize_words(words(" ".join(vocabulary))),
+        normalize_words(words(" ".join(changed))),
+    )
+
+    assert unpaired == 0
+    assert [p.kind for p in positions if p.kind != "match"] == [
+        "sub",
+        "sub",
+        "sub",
+        "a_only",
+    ]
+    assert [t.text for p in positions for t in p.a] == vocabulary
+    assert [t.text for p in positions for t in p.b] == changed
+
+
 def transcript(*sentences: str, provider: str = "deepgram"):
     utterances = [
         make_utterance(n, text, (n - 1) * 5.0, n * 5.0 - 1.0)
