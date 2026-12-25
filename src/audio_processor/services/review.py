@@ -13,7 +13,7 @@ never edited.
 from __future__ import annotations
 
 import re
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, Literal
 
@@ -474,9 +474,16 @@ def _window(
     Returns:
         ReviewWindow: The passage.
     """
-    inside = range(
-        bisect_left(starts, start - _EPSILON), bisect_left(starts, end - _EPSILON)
-    )
+    # A word clamped to the end of the audio starts and ends on the window's
+    # edge. It is inside; the next word, which only starts there, is not.
+    inside = [
+        i
+        for i in range(
+            bisect_left(starts, start - _EPSILON),
+            bisect_right(starts, end + _EPSILON),
+        )
+        if starts[i] < end - _EPSILON or words[i].end <= end + _EPSILON
+    ]
     flagged = sorted({i for c in members for i in c.words})
     reasons: set[Reason] = {c.reason for c in members}
     if any(_RISK_CHARACTERS.search(words[i].text) for i in inside):

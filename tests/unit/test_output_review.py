@@ -198,3 +198,35 @@ def test_the_report_makes_no_accuracy_claim():
     assert "not an error rate" in report["disclaimer"]
     assert "can be wrong" in report["disclaimer"]
     assert "accuracy" not in json.dumps(report).lower()
+
+
+def test_words_past_the_end_of_the_audio_stay_in_their_window():
+    # A vendor's last words can overshoot the audio; they are clamped to its
+    # end, where they take no time at all.
+    result = make_result(
+        make_utterance(
+            1,
+            "we will now close the meeting at 5 Okonkwo",
+            83.0,
+            92.0,
+            confidence=[0.999] * 8 + [0.2],
+        )
+    )
+
+    window = review_of(result, audio_duration_seconds=90.0)["windows"][0]
+
+    assert window["text"] == "meeting at 5 Okonkwo"
+    assert "contains_number" in window["reasons"]
+    assert window["speaker_ids"] == ["speaker_0"]
+
+
+def test_a_next_word_that_only_starts_at_the_window_end_is_left_out():
+    result = make_result(
+        make_utterance(
+            1, "doubtful b c d e f", 0.0, 6.0, confidence=[0.2] + [0.999] * 5
+        )
+    )
+
+    window = review_of(result)["windows"][0]
+
+    assert (window["end_ms"], window["text"]) == (4000, "doubtful b c d")
