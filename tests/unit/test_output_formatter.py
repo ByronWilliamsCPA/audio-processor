@@ -421,3 +421,15 @@ def test_overlapping_speech_is_never_read_as_the_other_speaker(others):
     expected = {"a": "Speaker 1", "b": "Speaker 2"}
     assert [w for w in said if expected[w[1][0]] != w[0]] == []
     assert len(said) == sum(len(u.words) for u in utterances)
+
+
+@pytest.mark.security
+def test_an_upload_name_with_unencodable_characters_still_renders():
+    # A client picks the multipart charset, and utf-7 can yield a lone surrogate.
+    name = b"two  part+3P8-\x00.mp3".decode("utf-7")
+
+    artifacts = render_artifacts(meeting(), make_context(source_filename=name))
+
+    for content in artifacts.values():
+        content.encode("utf-8")
+    assert '"source_file": "two  part.mp3"' in artifacts["TranscriptMetadata.json"]

@@ -13,6 +13,7 @@ import html
 import json
 import math
 import re
+import unicodedata
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, NamedTuple
@@ -490,6 +491,20 @@ def _require_duration(context: ArtifactContext) -> None:
         raise ValidationError(msg, field="audio_duration_seconds", value=duration)
 
 
+def _printable(name: str) -> str:
+    """Remove the characters of an upload's name that no file can hold.
+
+    Spaces are kept as they are, because the name identifies the source.
+
+    Args:
+        name (str): Name as the client sent it.
+
+    Returns:
+        str: The name without control characters and lone surrogates.
+    """
+    return "".join(c for c in name if unicodedata.category(c) not in {"Cc", "Cs"})
+
+
 def render_artifacts(
     result: TranscriptionResult, context: ArtifactContext
 ) -> dict[str, str]:
@@ -510,6 +525,12 @@ def render_artifacts(
         ``ARTIFACT_CONTENT_TYPES``.
     """
     _require_duration(context)
+    # #EDGE: security: the client chooses the upload's name, and a surrogate in
+    # it would fail JSON output after the transcription was already paid for.
+    # #VERIFY: test_an_upload_name_with_unencodable_characters_still_renders.
+    context = context.model_copy(
+        update={"source_filename": _printable(context.source_filename)}
+    )
     prepared = prepared_result(result, context.audio_duration_seconds)
     _require_speech(prepared)
     labels = speaker_labels(prepared)
