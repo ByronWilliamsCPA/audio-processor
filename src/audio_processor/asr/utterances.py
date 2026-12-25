@@ -206,7 +206,13 @@ def finite_float(value: object) -> float | None:
     """
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
-    number = float(value)
+    # #EDGE: data-integrity: JSON integers have no size limit, and one too large
+    # for a float must read as missing, not crash a paid response.
+    # #VERIFY: tests/unit/test_asr_hostile_values.py.
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
     return number if math.isfinite(number) else None
 
 

@@ -57,7 +57,8 @@ RETRY_STATUSES: Final[frozenset[int]] = frozenset({429})
 _PRICE_PER_HOUR: Final = Decimal("0.20")
 _KEYTERM_PRICE_PER_HOUR: Final = Decimal("0.05")
 
-_SPEAKER: Final = re.compile(r"speaker_([0-9]+)")
+# Longer numbers are not speaker labels, and int() refuses thousands of digits.
+_SPEAKER: Final = re.compile(r"speaker_([0-9]{1,6})")
 
 
 def _code_table(pairs: str) -> dict[str, str]:
