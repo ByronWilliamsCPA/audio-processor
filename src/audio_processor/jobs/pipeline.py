@@ -172,6 +172,8 @@ def transcribe(
         store=RawStore(raw_dir),
         max_attempts=settings.asr_max_attempts,
         sleep=_backoff(deadline, stop),
+        # The folder is this job's, and a job's upload and options never change.
+        reuse_any_saved=True,
     )
 
 

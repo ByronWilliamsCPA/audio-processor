@@ -139,6 +139,35 @@ def test_damaged_files_are_reported(store, damage):
         store.load("elevenlabs", KEY)
 
 
+def test_the_newest_response_of_a_vendor_is_found_by_its_sidecar(store):
+    assert store.load_latest("elevenlabs") is None
+    later = replace(
+        RAW, audio_sha256="b" * 64, received_at=datetime(2026, 12, 26, tzinfo=UTC)
+    )
+    store.save(later)
+    store.save(RAW)
+
+    assert store.load_latest("elevenlabs") == later
+    assert store.load_latest("deepgram") is None
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        lambda store: sidecar_of(store).write_bytes(b"{"),
+        lambda store: sidecar_of(store).write_bytes(b"{}"),
+        lambda store: sidecar_of(store).write_bytes(b'{"fingerprint": "elsewhere"}'),
+    ],
+    ids=["half-written", "empty", "wrong-name"],
+)
+def test_the_newest_response_is_not_guessed_from_damaged_files(store, damage):
+    store.save(RAW)
+    damage(store)
+
+    with pytest.raises(DamagedResponseError):
+        store.load_latest("elevenlabs")
+
+
 def test_a_call_can_be_claimed_once(store):
     assert store.begin_call("deepgram", "first") is True
     assert store.begin_call("deepgram", "second") is False

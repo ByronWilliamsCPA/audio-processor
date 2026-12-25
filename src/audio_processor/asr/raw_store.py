@@ -200,6 +200,34 @@ class RawStore:
             msg = f"the saved response cannot be read ({type(exc).__name__})"
             raise DamagedResponseError(msg) from None
 
+    def load_latest(self, provider: str) -> RawTranscription | None:
+        """Read the newest saved response of a vendor, whatever was asked for.
+
+        Args:
+            provider (str): Vendor name.
+
+        Returns:
+            RawTranscription | None: None when nothing complete was saved.
+
+        Raises:
+            DamagedResponseError: If any sidecar of this vendor, or the response
+                it describes, is unreadable or has changed.
+        """
+        found: list[RawTranscription] = []
+        for sidecar in self._directory.glob(f"{provider}.*.meta.json"):
+            try:
+                fields = cast("dict[str, object]", json.loads(sidecar.read_bytes()))
+                fingerprint = str(fields["fingerprint"])
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                msg = f"the saved response cannot be read ({type(exc).__name__})"
+                raise DamagedResponseError(msg) from None
+            saved = self.load(provider, fingerprint)
+            if saved is None:
+                msg = "the saved response does not match its sidecar"
+                raise DamagedResponseError(msg)
+            found.append(saved)
+        return max(found, key=lambda raw: raw.received_at, default=None)
+
     def begin_call(self, provider: str, fingerprint: str) -> bool:
         """Record, durably, that a billed call is about to start.
 

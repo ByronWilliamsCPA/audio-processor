@@ -250,7 +250,9 @@ class _Attempt:
             job_id=self.job_id,
             source_filename=options.original_filename,
             source_sha256=source_sha256,
-            audio_sha256=prepared.sha256,
+            # The audio the response was made from, which a response saved by an
+            # earlier run need not share with the file prepared by this one.
+            audio_sha256=outcome.raw.audio_sha256,
             audio_duration_seconds=prepared.duration_seconds,
             quality=quality,
             keyterms=options.keyterms,

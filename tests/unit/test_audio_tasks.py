@@ -503,6 +503,51 @@ async def test_a_job_run_again_uses_the_saved_response(
     assert job.left_over() == []
 
 
+@pytest.mark.parametrize("change", ["model", "privacy setting", "FFmpeg build"])
+async def test_a_job_run_again_after_a_change_does_not_pay_again(
+    job: Job,
+    converter: Converter,
+    vendor: FakeVendor,
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+) -> None:
+    """A deployment can change what a second attempt would send."""
+    rendering, proceed = threading.Event(), threading.Event()
+    render = pipeline.render_artifacts
+
+    def held(*args: Any) -> dict[str, str]:
+        rendering.set()
+        assert proceed.wait(timeout=10)
+        return render(*args)
+
+    monkeypatch.setattr(pipeline, "render_artifacts", held)
+    await job.submit()
+    first = asyncio.create_task(job.run(attempt=1))
+    await _wait_for(rendering)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    proceed.set()
+
+    if change == "model":
+        monkeypatch.setattr(settings, "deepgram_model", "nova-2")
+    elif change == "privacy setting":
+        monkeypatch.setattr(settings, "deepgram_mip_opt_out", False)
+    else:
+        converter.level = 0.4  # Other prepared bytes for the same upload.
+    await job.run(attempt=2)
+
+    record = await job.record()
+    assert record["status"] == "completed", record
+    assert len(vendor.requests) == 1
+    assert record["result"]["transcription"]["reused_saved_response"] is True
+    assert record["result"]["transcription"]["model"] == "nova-3"
+    # The metadata names the audio that was sent, not the one prepared again.
+    metadata = json.loads((job.artifacts() / "TranscriptMetadata.json").read_text())
+    sent = hashlib.sha256(vendor.requests[0].body).hexdigest()
+    assert sent in json.dumps(metadata)
+
+
 @pytest.mark.parametrize("in_vendor_call", [True, False])
 async def test_an_interrupted_last_attempt_ends_as_failed(
     job: Job,

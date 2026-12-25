@@ -138,6 +138,53 @@ def test_other_audio_or_vendor_calls_again(tmp_path, store):
     assert len(list(store.directory.glob("*.response.json"))) == 3
 
 
+def test_one_recording_reuses_its_response_after_a_change(tmp_path, store):
+    """A job run again under other settings or another FFmpeg pays nothing more."""
+    audio = support.make_audio(tmp_path)
+    fake = support.Vendor(support.vendor_ok("deepgram"))
+    first = run("deepgram", audio, store, fake, reuse_any_saved=True)
+    rebuilt = support.make_audio(tmp_path, content=b"fLaC another encoder tag")
+    other_model = support.make_provider("deepgram", fake, model="nova-2")
+
+    again = run_transcription(
+        other_model,
+        rebuilt,
+        ASRRequest(keyterms=("new",)),
+        store=store,
+        reuse_any_saved=True,
+    )
+
+    assert len(fake.requests) == 1
+    assert (again.reused, again.attempts) == (True, 0)
+    # What is recorded is what was sent and answered, not what is configured now.
+    assert again.raw == first.raw
+    assert again.result.metadata.model == "nova-3"
+    assert store.pending_call("deepgram") is None
+
+
+def test_an_earlier_response_that_is_damaged_is_not_paid_for_again(tmp_path, store):
+    audio = support.make_audio(tmp_path)
+    fake = support.Vendor(support.vendor_ok("deepgram"))
+    run("deepgram", audio, store, fake, reuse_any_saved=True)
+    saved = store.response_path("deepgram", fingerprint("deepgram", audio))
+    saved.write_bytes(b"{}")
+    rebuilt = support.make_audio(tmp_path, content=b"fLaC another encoder tag")
+
+    error = fail("deepgram", rebuilt, store, fake, reuse_any_saved=True)
+
+    assert error.error_code == ErrorCode.OUTCOME_UNKNOWN
+    assert len(fake.requests) == 1
+
+
+def test_another_vendors_response_is_not_reused(audio, store):
+    run("deepgram", audio, store, support.Vendor(support.vendor_ok("deepgram")))
+    fake = support.Vendor(support.vendor_ok("elevenlabs"))
+
+    outcome = run("elevenlabs", audio, store, fake, reuse_any_saved=True)
+
+    assert (outcome.reused, len(fake.requests)) == (False, 1)
+
+
 def test_saved_before_parsing(audio, store):
     """A response that cannot be parsed is kept and never paid for again."""
     fake = support.Vendor(httpx.Response(200, content=b'{"unexpected": true}'))

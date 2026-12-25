@@ -50,6 +50,7 @@ def run_transcription(
     store: RawStore,
     max_attempts: int = 3,
     sleep: Callable[[float], None] = time.sleep,
+    reuse_any_saved: bool = False,
 ) -> TranscriptionOutcome:
     """Transcribe prepared audio without ever paying twice by accident.
 
@@ -65,6 +66,10 @@ def run_transcription(
         max_attempts (int): Most requests to send, at least one.
         sleep (Callable[[float], None]): Waits between attempts. It may raise to
             stop further attempts, for example when a deadline has passed.
+        reuse_any_saved (bool): True when the store holds the calls of one
+            recording and one set of options, as a job's does. A response saved
+            for it is then used even if the model, a setting or the converter
+            has changed since it was paid for.
 
     Returns:
         TranscriptionOutcome: Parsed transcript with cost and request time.
@@ -92,11 +97,11 @@ def run_transcription(
 
     attempts = 0
     while True:
-        saved = _load_saved(store, vendor, fingerprint)
+        saved = _load_saved(store, vendor, fingerprint, any_request=reuse_any_saved)
         if saved is None:
             _claim_call(store, vendor, fingerprint)
             # Another run may have saved a response just before the claim.
-            saved = _load_saved(store, vendor, fingerprint)
+            saved = _load_saved(store, vendor, fingerprint, any_request=reuse_any_saved)
         if saved is not None:
             if store.pending_call(vendor) == fingerprint:
                 store.clear_call(vendor)
@@ -170,7 +175,7 @@ def _check_sendable(params: RequestParams, vendor: str) -> None:
 
 
 def _load_saved(
-    store: RawStore, vendor: str, fingerprint: str
+    store: RawStore, vendor: str, fingerprint: str, *, any_request: bool
 ) -> RawTranscription | None:
     """Read the saved response, refusing to replace a damaged one.
 
@@ -178,6 +183,8 @@ def _load_saved(
         store (RawStore): Saved responses.
         vendor (str): Vendor name.
         fingerprint (str): Request fingerprint.
+        any_request (bool): Whether a response saved for another fingerprint
+            will do when this one has none.
 
     Returns:
         RawTranscription | None: Saved response, if any.
@@ -186,7 +193,15 @@ def _load_saved(
         TranscriptionError: With ``OUTCOME_UNKNOWN`` if it is damaged.
     """
     try:
-        return store.load(vendor, fingerprint)
+        saved = store.load(vendor, fingerprint)
+        if saved is None and any_request:
+            # #CRITICAL: payment: a redeploy can change the model, a parameter
+            # or the bytes FFmpeg writes between two runs of one job. The job's
+            # recording is the same, so it has been paid for.
+            # #VERIFY: tests/unit/test_audio_tasks.py changes each between runs.
+            saved = store.load_latest(vendor)
+            if saved is not None:
+                logger.warning("asr_response_predates_a_change", provider=vendor)
     except DamagedResponseError as exc:
         msg = (
             f"A {vendor} response was saved but {exc}. It was billed once, so "
@@ -195,6 +210,7 @@ def _load_saved(
         raise TranscriptionError(
             msg, service_name=vendor, error_code=ErrorCode.OUTCOME_UNKNOWN
         ) from None
+    return saved
 
 
 def _claim_call(store: RawStore, vendor: str, fingerprint: str) -> None:
