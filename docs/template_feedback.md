@@ -976,6 +976,30 @@ badge links from the repository name. Include the root changelog in the docs pag
 
 ---
 
+### Contributor and security pages state facts that nothing checks
+
+- **Priority**: Medium
+- **Category**: Documentation
+- **Discovered**: 2026-12-25
+
+**Issue**: The compatibility guide claimed Python 3.10 to 3.14 whatever `requires-python` said, and named `nox`
+sessions that do not exist. `CONTRIBUTING.md` gave an install line that uv rejects, a minimum uv version that does not
+exist, and `-m unit` and single-file test commands that fail the coverage gate. The setup guide put uv in
+`~/.cargo/bin`. `SECURITY.md` named libraries and input controls the project did not have.
+
+**Context**: Running every command on those pages against the project.
+
+**Suggested Fix**: Take version lists from `requires-python`, select tests by directory with `--no-cov`, run the
+documented commands in the template's own CI, and leave the list of a project's libraries and controls for the project
+to fill in.
+
+**Affected Files**:
+
+- `{{cookiecutter.project_slug}}/CONTRIBUTING.md`, `SECURITY.md`
+- `{{cookiecutter.project_slug}}/docs/PYTHON_COMPATIBILITY.md`, `docs/development/setup.md`
+
+---
+
 ## Submitting Feedback
 
 Once you've collected feedback, you can:
