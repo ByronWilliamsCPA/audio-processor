@@ -70,8 +70,9 @@ _RMS_FLOOR_DB: Final = -96.0
 _LOW_LEVEL_PEAK: Final = 0.1
 _MIN_RELIABLE_SECONDS: Final = 1.0
 
-# One value per frame of audio.
-FrameValues = NDArray[np.float64]
+# One value per frame of audio. float32, because a 4 hour recording has over a
+# million frames and these arrays are what grows with its length.
+FrameValues = NDArray[np.float32]
 
 
 def is_silent(metrics: AudioQualityMetrics) -> bool:
@@ -121,7 +122,7 @@ class _HopSums:
     def __init__(self, hop: int) -> None:
         self._hop = hop
         self._rest: NDArray[np.float32] = np.empty(0, dtype=np.float32)
-        self._parts: list[FrameValues] = [np.empty(0, dtype=np.float64)]
+        self._parts: list[FrameValues] = [np.empty(0, dtype=np.float32)]
 
     def add(self, squared: NDArray[np.float32]) -> None:
         """Add the next block, keeping what does not fill a hop for later.
@@ -132,7 +133,10 @@ class _HopSums:
         data = np.concatenate((self._rest, squared))
         whole = data.size // self._hop * self._hop
         self._parts.append(
-            data[:whole].reshape(-1, self._hop).sum(axis=1, dtype=np.float64)
+            data[:whole]
+            .reshape(-1, self._hop)
+            .sum(axis=1, dtype=np.float64)
+            .astype(np.float32)
         )
         self._rest = data[whole:].copy()
 
@@ -142,7 +146,9 @@ class _HopSums:
         Returns:
             FrameValues: One sum per hop.
         """
-        return np.concatenate(self._parts)
+        joined = np.concatenate(self._parts)
+        self._parts = [joined]  # Do not keep every hop twice.
+        return joined
 
 
 @dataclass(frozen=True)
@@ -211,17 +217,21 @@ def _measure(file_path: Path) -> _Signal:
     if sounding.size:
         hop_energy = hop_energy[sounding[0] : sounding[-1] + 1]
     snr_energy = (
-        np.convolve(hop_energy, np.ones(_SNR_HOPS_PER_FRAME), mode="valid")
+        np.convolve(
+            hop_energy, np.ones(_SNR_HOPS_PER_FRAME, dtype=np.float32), mode="valid"
+        )
         if hop_energy.size >= _SNR_HOPS_PER_FRAME
-        else np.empty(0, dtype=np.float64)
+        else np.empty(0, dtype=np.float32)
     )
 
     half = silence_hops.values()
     if half.size >= 2:
-        silence_rms = np.sqrt((half[:-1] + half[1:]) / (2 * silence_hop))
+        silence_rms = half[:-1] + half[1:]
+        silence_rms /= 2 * silence_hop
+        np.sqrt(silence_rms, out=silence_rms)
     else:
         # Shorter than one frame: treat the whole recording as one.
-        silence_rms = np.full(1, rms) if frames else np.empty(0)
+        silence_rms = np.full(1 if frames else 0, rms, dtype=np.float32)
 
     return _Signal(
         sample_rate=sample_rate,
@@ -379,8 +389,8 @@ class QualityAssessor:
             return None
 
         ordered = np.sort(frame_energy)
-        noise = float(np.mean(ordered[: max(1, ordered.size // 10)]))
-        signal = float(np.mean(ordered[ordered.size // 2 :]))
+        noise = float(np.mean(ordered[: max(1, ordered.size // 10)], dtype=np.float64))
+        signal = float(np.mean(ordered[ordered.size // 2 :], dtype=np.float64))
         if signal <= 0:
             return None
         lowest, highest = _SNR_LIMITS_DB
