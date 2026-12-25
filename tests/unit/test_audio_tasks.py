@@ -21,6 +21,7 @@ import anyio
 import anyio.to_thread
 import numpy as np
 import pytest
+import pytest_asyncio
 import soundfile as sf
 from arq.worker import Retry
 from pydantic import SecretStr
@@ -36,7 +37,7 @@ from audio_processor.services.audio_converter import AudioConverter
 from tests.fake_vendor import FIXTURES, KEY, FakeVendor
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterator
+    from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 
 pytestmark = pytest.mark.asyncio
 
@@ -89,6 +90,24 @@ def converter(monkeypatch: pytest.MonkeyPatch) -> Converter:
     double.prepare.side_effect = fake.prepare
     monkeypatch.setattr(pipeline, "AudioConverter", lambda temp_dir=None: double)
     return fake
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def prepared_files_are_removed(converter: Converter) -> AsyncIterator[None]:
+    """Fail any test that leaves a prepared file behind.
+
+    Autouse, so that every test gets the check without asking for it
+    (tests/CLAUDE.md, resource invariants). A conversion a test held back is
+    released first, because the job's thread writes its file after the job.
+    """
+    yield
+    if converter.gate is not None:
+        converter.gate.set()
+        assert await anyio.to_thread.run_sync(converter.finished.wait, 5)
+    with anyio.move_on_after(5):
+        while any(path.exists() for path in converter.written):  # noqa: ASYNC110
+            await anyio.sleep(0.01)
+    assert [path for path in converter.written if path.exists()] == []
 
 
 @pytest.fixture
@@ -215,7 +234,6 @@ async def test_a_job_completes_with_real_facts_and_files(
     assert all((job.artifacts() / name).stat().st_size for name in names)
     assert vendor.requests[0].query["keyterm"] == ["Hortense"]
     assert job.left_over() == []
-    assert not any(path.exists() for path in converter.written)
     # Transcripts live on disk, so the record stays small.
     assert len(json.dumps(record)) < 10_000
 
