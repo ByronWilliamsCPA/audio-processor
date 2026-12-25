@@ -165,7 +165,15 @@ def test_the_secret_is_redacted_like_the_vendor_keys() -> None:
 
 
 @pytest.mark.parametrize(
-    "address", ["ftp://a.example", "a.example", "https://u@a.example", "https://?x=1"]
+    "address",
+    [
+        "ftp://a.example",
+        "a.example",
+        "https://u@a.example",
+        "https://?x=1",
+        "https://a.example?",
+        "https://a.example#",
+    ],
 )
 def test_a_public_base_url_must_be_a_plain_address(address: str) -> None:
     with pytest.raises(ValidationError, match="PUBLIC_BASE_URL"):

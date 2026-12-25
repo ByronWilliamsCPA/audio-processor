@@ -404,16 +404,19 @@ class CallbackSender:
                 # that trickles its answer is also held to one total.
                 # #VERIFY: tests/integration/test_callback_delivery.py does both.
                 async with asyncio.timeout(limit):
-                    # Only the status is read: the body may be of any size.
-                    async with self._client.stream(
+                    request = self._client.build_request(
                         "POST",
                         target,
                         content=content,
                         headers=headers,
-                        follow_redirects=False,
                         timeout=limit,
-                    ) as response:
-                        status = response.status_code
+                    )
+                    # Only the status is read: the body may be of any size.
+                    response = await self._client.send(
+                        request, stream=True, follow_redirects=False
+                    )
+                    await response.aclose()
+                    status = response.status_code
             except (TimeoutError, httpx.TransportError) as exc:
                 return type(exc).__name__, True
         if 200 <= status < 300:

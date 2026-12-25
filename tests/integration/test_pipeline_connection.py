@@ -75,6 +75,17 @@ def _url(receiver: CallbackReceiver) -> str:
     return f"{receiver.url}/api/v1/jobs/{_TOKEN}/status?key={_TOKEN}"
 
 
+def _from_the_worker(receiver: CallbackReceiver) -> list[Any]:
+    """Give the worker's callbacks, checking the API's ``queued`` one apart.
+
+    The two processes send on their own, so ``queued`` may arrive after the
+    worker's first callbacks (ADR-012).
+    """
+    queued = [call for call in receiver.calls if call.body["state"] == "queued"]
+    assert [call.body["progress_pct"] for call in queued] == [0]
+    return [call for call in receiver.calls if call.body["state"] != "queued"]
+
+
 async def _stale_record(
     job_env: JobEnv, receiver: CallbackReceiver, status: str
 ) -> str:
@@ -131,20 +142,14 @@ async def test_every_state_change_is_called_back_in_order(
         ).json()
 
     assert status["status"] == "completed", status
-    assert receiver.states() == [
-        "queued",
+    from_worker = _from_the_worker(receiver)
+    assert [call.body["state"] for call in from_worker] == [
         "conditioning",
         "transcribing",
         "assembling",
         "completed",
     ]
-    assert [call.body["progress_pct"] for call in receiver.calls] == [
-        0,
-        10,
-        40,
-        80,
-        100,
-    ]
+    assert [call.body["progress_pct"] for call in from_worker] == [10, 40, 80, 100]
     for call in receiver.calls:
         assert call.headers["x-callback-secret"] == SECRET
         assert (call.body["document_id"], call.body["trace_id"]) == (document, trace)
@@ -152,7 +157,7 @@ async def test_every_state_change_is_called_back_in_order(
         extra = {"output_uri"} if call.body["state"] == "completed" else set()
         assert set(call.body) == _CONTRACT_KEYS | extra
         datetime.fromisoformat(call.body["timestamp"])
-    assert receiver.calls[-1].body["output_uri"] == (
+    assert from_worker[-1].body["output_uri"] == (
         f"https://audio.example/api/v1/artifacts/{job_id}/TranscriptMetadata.json"
     )
     for answer in (status, results, metadata):
@@ -175,8 +180,13 @@ async def test_a_failed_job_is_called_back_with_the_contracts_code(
         job_id = await submit(client, speech, callback_url=_url(receiver))
         await job_env.run_worker()
 
-    last = receiver.calls[-1].body
-    assert receiver.states() == ["queued", "conditioning", "transcribing", "failed"]
+    from_worker = _from_the_worker(receiver)
+    last = from_worker[-1].body
+    assert [call.body["state"] for call in from_worker] == [
+        "conditioning",
+        "transcribing",
+        "failed",
+    ]
     assert last["error"]["code"] == "DEEPGRAM_ERROR"
     assert last["error"]["details"] == {"service_code": "ASR_AUTH_ERROR"}
     assert last["error"]["message"] == (await job_env.record(job_id))["error"]

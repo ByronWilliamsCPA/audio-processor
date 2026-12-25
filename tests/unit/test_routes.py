@@ -36,6 +36,7 @@ from audio_processor.core.models import (
     QualityLevel,
 )
 from audio_processor.services.audio_converter import AudioConverter, AudioInfo
+from audio_processor.services.callbacks import CallbackSender
 
 if TYPE_CHECKING:
     from unittest.mock import NonCallableMagicMock
@@ -213,6 +214,8 @@ class TestProcessAudioRoute:
         monkeypatch.setattr(settings, "asr_keyterms", "Hortense")
         monkeypatch.setattr(settings, "callback_allowed_hosts", "example.org")
         monkeypatch.setattr(settings, "callback_secret", SecretStr("s" * 16))
+        notify = create_autospec(CallbackSender.notify)
+        monkeypatch.setattr(CallbackSender, "notify", notify)
 
         response = _upload(client, callback_url="https://example.org/done")
 
@@ -228,6 +231,7 @@ class TestProcessAudioRoute:
         assert options["provider"] == "deepgram"
         assert options["keyterms"] == ["Hortense"]
         assert options["callback_url"] == "https://example.org/done"
+        notify.assert_called_once()
         assert _uploads() == [f"{job_id}.input.wav"]
         # The record names the file only; both processes know the directory.
         assert options["file_path"] == f"{job_id}.input.wav"

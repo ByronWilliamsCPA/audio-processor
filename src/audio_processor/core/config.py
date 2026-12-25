@@ -428,8 +428,10 @@ class Settings(BaseSettings):
             parts.scheme not in {"http", "https"}
             or not parts.hostname
             or "@" in parts.netloc
-            or parts.query
-            or parts.fragment
+            # A bare "?" or "#" parses as an empty part and would still swallow
+            # the path joined after it.
+            or "?" in address
+            or "#" in address
         ):
             msg = "PUBLIC_BASE_URL must be an http or https address without a query"
             raise ValueError(msg)

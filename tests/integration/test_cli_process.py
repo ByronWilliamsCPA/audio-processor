@@ -13,6 +13,7 @@ import socket
 import stat
 import subprocess
 import sys
+import time
 import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -210,6 +211,55 @@ def test_time_running_out_after_the_first_vendor_costs_only_the_cross_check(
     assert (out / "transcript.txt").read_text()
     report = json.loads((out / "review.json").read_text())
     assert any(note.startswith("No cross-check") for note in report["notes"])
+    assert _vendors(vendor) == ["deepgram"]
+
+
+def test_a_second_vendor_that_trickles_does_not_hold_back_the_transcript(
+    speech: Path, out: Path, vendor: FakeVendor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # No single read is slow, so only the time budget can end the wait.
+    assert _process(speech, out).exit_code == 0
+    (out / "transcript.txt").unlink()
+    monkeypatch.setattr(settings, "job_timeout_seconds", 8)
+    vendor.trickle_seconds = 20
+    started = time.monotonic()
+
+    result = _process(speech, out, "--cross-check")
+
+    assert time.monotonic() - started < 15
+    assert result.exit_code == 3, result.output
+    assert "Cross-check not done [ASR_TIMEOUT]" in result.stderr
+    assert (out / "transcript.txt").read_text()
+    assert _vendors(vendor) == ["deepgram", "elevenlabs"]
+
+
+def test_a_saved_transcript_is_written_even_without_the_second_key(
+    speech: Path, out: Path, vendor: FakeVendor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert _process(speech, out).exit_code == 0
+    (out / "transcript.txt").unlink()
+    monkeypatch.setattr(settings, "elevenlabs_api_key", None)
+
+    result = _process(speech, out, "--cross-check")
+
+    assert result.exit_code == 3, result.output
+    assert "Cross-check not done [ASR_NOT_CONFIGURED]" in result.stderr
+    assert (out / "transcript.txt").read_text()
+    assert _vendors(vendor) == ["deepgram"]
+
+
+def test_time_running_out_between_attempts_is_the_vendors_timeout(
+    speech: Path, out: Path, vendor: FakeVendor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "job_timeout_seconds", 10)
+    vendor.statuses = [429]
+    vendor.error_headers = {"Retry-After": "60"}
+
+    result = _process(speech, out)
+
+    assert result.exit_code == 1, result.output
+    assert "Error [ASR_TIMEOUT]" in result.stderr
+    assert "stage: transcribing" in result.stderr
     assert _vendors(vendor) == ["deepgram"]
 
 

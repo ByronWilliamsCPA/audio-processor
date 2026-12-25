@@ -10,10 +10,12 @@ again; with others it is refused (ADR-012).
 from __future__ import annotations
 
 import os
+import queue
 import tempfile
 import threading
 import uuid
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal
 
@@ -28,16 +30,24 @@ from audio_processor.core.artifact_store import (
     write_artifacts,
 )
 from audio_processor.core.config import settings
-from audio_processor.core.exceptions import ValidationError
+from audio_processor.core.exceptions import (
+    ErrorCode,
+    JobTimeoutError,
+    TranscriptionError,
+    ValidationError,
+)
 from audio_processor.core.files import sync_directory
 from audio_processor.core.models import ArtifactContext
 from audio_processor.jobs.deadline import StageDeadline
 from audio_processor.jobs.pipeline import (
+    CROSS_CHECK_TIMED_OUT,
     assess_audio,
     cross_check_deadline,
+    failed_cross_check,
     prepare_audio,
-    require_second_key,
+    require_second_vendor,
     run_cross_check,
+    second_vendor,
     summarize_job,
     transcribe,
 )
@@ -47,7 +57,8 @@ from audio_processor.services.transcript_formatter import render_artifacts
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-    from audio_processor.core.models import JobResult
+    from audio_processor.core.models import JobResult, PreparedAudio
+    from audio_processor.jobs.pipeline import CrossCheckRun, TranscriptionOutcome
 
 _RUN_FILE: Final = "run.json"
 # The form str(uuid.uuid4()) gives, which is what a run records.
@@ -254,6 +265,73 @@ def _record_run(raw_dir: Path, run: _Run) -> _Run:
     return run
 
 
+def _transcribe(
+    audio: PreparedAudio,
+    request: ASRRequest,
+    provider: str | None,
+    raw_dir: Path,
+    *,
+    deadline: StageDeadline,
+    stop: threading.Event,
+) -> TranscriptionOutcome:
+    """Get the transcript, naming the vendor's stage if the time ran out.
+
+    The worker knows which stage it was in. Here the error has to say it, or a
+    vendor that was too slow is reported as an internal error.
+    """
+    try:
+        return transcribe(
+            audio, request, provider, raw_dir, deadline=deadline, stop=stop
+        )
+    except JobTimeoutError as exc:
+        msg = f"{exc.message} (stage: transcribing)"
+        raise TranscriptionError(msg, error_code=ErrorCode.ASR_TIMEOUT) from exc
+
+
+def _cross_check_in_time(
+    audio: PreparedAudio,
+    request: ASRRequest,
+    provider: str | None,
+    raw_dir: Path,
+    *,
+    deadline: StageDeadline,
+    stop: threading.Event,
+) -> CrossCheckRun:
+    """Ask the second vendor, but wait no longer than the budget allows.
+
+    The HTTP timeout limits each read, not the whole answer, so a vendor that
+    trickles would hold back the files of a transcript already paid for. As in
+    the worker, the call is given up on and left to end by itself.
+    """
+    budget = cross_check_deadline(deadline)
+    ask = partial(
+        run_cross_check,
+        audio,
+        request,
+        provider,
+        raw_dir,
+        deadline=budget,
+        stop=stop,
+    )
+    try:
+        wait = budget.remaining()
+    except JobTimeoutError:
+        return ask()  # No time is left: it reports that without calling.
+    answer: queue.Queue[CrossCheckRun] = queue.Queue(maxsize=1)
+    # #CRITICAL: timing: a call that nobody waits for must not keep the command
+    # running, so its thread is a daemon. If the command ends during the call,
+    # the marker in raw/ keeps a rerun from paying for it again.
+    # #VERIFY: tests/integration/test_cli_process.py trickles the answer.
+    threading.Thread(target=lambda: answer.put(ask()), daemon=True).start()
+    try:
+        return answer.get(timeout=wait)
+    except queue.Empty:
+        stop.set()
+        return failed_cross_check(
+            second_vendor(provider), ErrorCode.ASR_TIMEOUT, CROSS_CHECK_TIMED_OUT
+        )
+
+
 def process_file(source: Path, output_dir: Path, options: LocalOptions) -> JobResult:
     """Transcribe a local file and write the output files.
 
@@ -278,8 +356,6 @@ def process_file(source: Path, output_dir: Path, options: LocalOptions) -> JobRe
     """
     # Keys first: nothing is worth doing without them.
     _ = create_provider(settings, options.provider)
-    if options.cross_check:
-        require_second_key(options.provider)
     if output_dir.exists() and not output_dir.is_dir():
         msg = "The output directory is a file"
         raise ValidationError(msg, field="output_dir")
@@ -292,6 +368,10 @@ def process_file(source: Path, output_dir: Path, options: LocalOptions) -> JobRe
     if raw_dir.is_symlink():
         msg = "raw in the output directory is a link; use another output directory"
         raise ValidationError(msg, field="output_dir")
+    # Without the second key nothing new is paid for, but a first answer that an
+    # earlier run saved is still written out.
+    if options.cross_check:
+        require_second_vendor(options.provider, raw_dir)
     saved = _read_run(raw_dir)
     if saved is None:
         _require_unused(output_dir, raw_dir)
@@ -301,7 +381,9 @@ def process_file(source: Path, output_dir: Path, options: LocalOptions) -> JobRe
     stop = threading.Event()
     temp_root = Path(settings.audio_temp_dir)
     temp_root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=temp_root, prefix="cli-") as temporary:
+    with tempfile.TemporaryDirectory(
+        dir=temp_root, prefix="cli-", ignore_cleanup_errors=True
+    ) as temporary:
         # The size and duration limits an upload is held to.
         _ = AudioConverter(temp_dir=temporary).validate_file(source)
         prepared, source_sha256 = prepare_audio(
@@ -328,17 +410,17 @@ def process_file(source: Path, output_dir: Path, options: LocalOptions) -> JobRe
             summarize=options.summarize,
             keyterms=options.keyterms,
         )
-        outcome = transcribe(
+        outcome = _transcribe(
             prepared, request, options.provider, raw_dir, deadline=deadline, stop=stop
         )
         check = None
         if options.cross_check:
-            check = run_cross_check(
+            check = _cross_check_in_time(
                 prepared,
                 request,
                 options.provider,
                 raw_dir,
-                deadline=cross_check_deadline(deadline),
+                deadline=deadline,
                 stop=stop,
             )
 
