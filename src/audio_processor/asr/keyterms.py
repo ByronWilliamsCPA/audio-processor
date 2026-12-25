@@ -44,8 +44,9 @@ def parse_keyterms(value: str | Iterable[str] | None) -> tuple[str, ...]:
         tuple[str, ...]: The terms in the order first given.
 
     Raises:
-        ValidationError: If a term is too long, has too many words or holds a
-            character a vendor rejects, or if the list as a whole is too large.
+        ValidationError: If a term is too long, has too many words, is not valid
+            text or holds a character a vendor rejects, or if the list as a
+            whole is too large.
     """
     if value is None:
         return ()
@@ -87,6 +88,11 @@ def _check_term(term: str) -> None:
     Raises:
         ValidationError: If the term breaks a limit.
     """
+    # An unpaired surrogate cannot be encoded for any request. The term is left
+    # out of this error, which could not be encoded for a response either.
+    if any(unicodedata.category(char) == "Cs" for char in term):
+        msg = "A key term holds bytes that are not valid text"
+        raise ValidationError(msg, field="keyterms")
     if len(term) > MAX_KEYTERM_CHARS:
         msg = f"A key term may have at most {MAX_KEYTERM_CHARS} characters"
     elif len(term.split()) > MAX_KEYTERM_WORDS:

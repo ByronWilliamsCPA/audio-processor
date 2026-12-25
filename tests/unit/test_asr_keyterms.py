@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from audio_processor.asr.keyterms import parse_keyterms
@@ -75,3 +77,14 @@ def test_terms_too_long_together_for_deepgram():
 
     with pytest.raises(ValidationError, match="tokens"):
         parse_keyterms(terms)
+
+
+@pytest.mark.parametrize("term", ["Acme\udcff", "\ud800" * 60], ids=["one", "long"])
+def test_a_term_that_is_not_valid_text_is_rejected(term):
+    # Environment variables holding bytes that are not UTF-8 decode to these.
+    with pytest.raises(ValidationError) as error:
+        parse_keyterms([term])
+
+    assert error.value.details == {"field": "keyterms"}
+    # The error itself must still be sendable in an API response.
+    assert json.dumps(error.value.to_dict(), ensure_ascii=False).encode()

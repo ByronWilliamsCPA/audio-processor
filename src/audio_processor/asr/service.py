@@ -10,6 +10,7 @@ been cancelled.
 
 from __future__ import annotations
 
+import json
 import time
 from typing import TYPE_CHECKING, Final
 
@@ -24,7 +25,12 @@ from audio_processor.utils.logging import get_logger
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from audio_processor.asr.base import ASRProvider, ASRRequest, RawTranscription
+    from audio_processor.asr.base import (
+        ASRProvider,
+        ASRRequest,
+        RawTranscription,
+        RequestParams,
+    )
     from audio_processor.asr.raw_store import RawStore
     from audio_processor.core.models import PreparedAudio
 
@@ -66,19 +72,22 @@ def run_transcription(
     Raises:
         TranscriptionError: With ``OUTCOME_UNKNOWN`` if an earlier call started
             and saved nothing, ``NO_SPEECH`` for an empty transcript,
-            ``TRANSCRIPT_PARSE_ERROR`` for an unreadable response, or the
-            vendor's own error.
+            ``TRANSCRIPT_PARSE_ERROR`` for an unreadable response,
+            ``INTERNAL_ERROR`` if nothing could be sent, or the vendor's own
+            error.
         ValueError: If ``max_attempts`` is less than one.
     """
     if max_attempts < 1:
         msg = "max_attempts must be at least 1"
         raise ValueError(msg)
     vendor = provider.name
+    params = provider.request_params(request)
+    _check_sendable(params, vendor)
     fingerprint = request_fingerprint(
         provider=vendor,
         model=provider.model,
         audio_sha256=audio.sha256,
-        request_params=provider.request_params(request),
+        request_params=params,
     )
 
     attempts = 0
@@ -132,6 +141,32 @@ def run_transcription(
             response_bytes=len(raw.body),
         )
         return _finish(provider, audio, request, raw, attempts=attempts, reused=False)
+
+
+def _check_sendable(params: RequestParams, vendor: str) -> None:
+    """Refuse a request that cannot be encoded, before anything is claimed.
+
+    Encoding would fail while the request is built, after the call had been
+    marked as started, and the job would then read as possibly billed.
+
+    Args:
+        params (RequestParams): Parameters that would be sent.
+        vendor (str): Vendor name.
+
+    Raises:
+        TranscriptionError: With ``INTERNAL_ERROR`` if a value holds an
+            unpaired surrogate.
+    """
+    try:
+        _ = json.dumps(params, ensure_ascii=False).encode()
+    except UnicodeEncodeError:
+        msg = (
+            f"The {vendor} request holds bytes that are not valid text, so "
+            "nothing was sent"
+        )
+        raise TranscriptionError(
+            msg, service_name=vendor, error_code=ErrorCode.INTERNAL_ERROR
+        ) from None
 
 
 def _load_saved(

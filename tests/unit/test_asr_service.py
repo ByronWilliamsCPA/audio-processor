@@ -464,6 +464,24 @@ def test_a_response_that_cannot_be_saved(audio, store):
     assert store.pending_call("deepgram") == fingerprint("deepgram", audio)
 
 
+@pytest.mark.parametrize("vendor", support.VENDORS)
+@pytest.mark.parametrize(
+    "request_",
+    [ASRRequest(keyterms=("Acme\udcff",)), ASRRequest(language="en\udcff")],
+    ids=["keyterm", "language"],
+)
+def test_text_that_cannot_be_sent_leaves_no_marker(vendor, request_, audio, store):
+    fake = support.Vendor(support.vendor_ok(vendor))
+
+    error = fail(vendor, audio, store, fake, request=request_)
+
+    assert error.error_code == ErrorCode.INTERNAL_ERROR
+    assert error.transient is False
+    assert fake.requests == []
+    assert store.pending_call(vendor) is None
+    assert run(vendor, audio, store, fake).attempts == 1
+
+
 def test_nothing_is_sent_if_the_call_cannot_be_recorded(audio, tmp_path):
     blocker = tmp_path / "file"
     blocker.write_text("not a folder")
