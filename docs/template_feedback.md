@@ -891,6 +891,26 @@ The workflow also cannot fail, because it reads the exit status of `tee`.
 
 ---
 
+### The example CLI prints its argument documentation as help text
+
+- **Priority**: Low
+- **Category**: Tooling
+- **Discovered**: 2026-12-25
+
+**Issue**: The template's Click commands keep Google-style `Args:` sections in their docstrings, and Click shows the whole
+docstring as `--help`. `audio_processor hello --help` tells a user about `ctx (click.Context)`, on one reflowed line.
+
+**Context**: Found while adding the `process` command, which passes `help=` to avoid it.
+
+**Suggested Fix**: End the help text of each example command with a form feed (`\f`), or pass `help=` to
+`@cli.command`, and add a test that `--help` output holds no `Args:`.
+
+**Affected Files**:
+
+- `{{cookiecutter.project_slug}}/src/{{cookiecutter.project_slug}}/cli.py`
+
+---
+
 ## Submitting Feedback
 
 Once you've collected feedback, you can:

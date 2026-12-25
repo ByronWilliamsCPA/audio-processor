@@ -47,8 +47,8 @@ ADR-001 and ADR-002 are superseded and kept as history.
 
 The audio processor is a pipeline service. By design it:
 
-1. Accepts audio and video files through an API endpoint. A command line is
-   planned.
+1. Accepts audio and video files through an API endpoint, or one local file
+   through the command line.
 2. Checks the file and makes one 16 kHz mono FLAC copy (ADR-006).
 3. Sends that copy to a speech-to-text vendor and saves the response (ADR-005,
    ADR-007).

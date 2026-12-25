@@ -57,7 +57,7 @@ vector storage, and search belong to the application that consumes the chunks, n
 - **Authentication**: `X-API-Key` header with rate limiting and an upload size cap
 - **Background processing**: ARQ worker with a Redis job store
 - **Artifacts**: `transcript.txt`, `transcript.srt`, `transcript.vtt`, and `docling_dom.json`
-- **CLI Tool**: `audio_processor` with `hello` and `config` commands
+- **CLI Tool**: `audio_processor process` for one local file, without Redis
 
 ## Quick Start
 
@@ -112,12 +112,17 @@ See [Level 1 architecture](docs/architecture/diagrams/level-1/index.md) for the 
 
 ### CLI Usage
 
-The CLI currently has only `hello` and `config` commands:
+`process` transcribes one local file without Redis or a server, using the keys and settings from the environment or
+`.env`:
 
 ```bash
+uv run audio_processor process meeting.mp3 --output-dir meeting-transcript \
+  --keyterm "Oakhurst" --language en
 uv run audio_processor --help
-uv run audio_processor config
 ```
+
+A rerun into the same directory does not call the vendor again. `--cross-check` also asks the second vendor, at a second
+fee, and lists the differences in `review.json`.
 
 ## Supply Chain Security
 
