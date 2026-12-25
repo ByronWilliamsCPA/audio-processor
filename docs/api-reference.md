@@ -238,7 +238,8 @@ Options of `process`:
 | 3 | The transcript was written, but the cross-check could not be done |
 
 `process` keeps the vendor's responses and `raw/run.json` in the output directory. A rerun with the same file and
-options sends nothing. Another file or other options are refused for that directory.
+options sends nothing. Another file, provider, language, key terms or summary choice is refused for that
+directory. Adding `--cross-check` to a rerun is accepted, and sends only the second vendor's request.
 
 ## Python modules
 

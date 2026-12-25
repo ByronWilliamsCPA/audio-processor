@@ -143,10 +143,10 @@ uv run bandit -c pyproject.toml -r src -ll
 | Tests | What they need |
 | --- | --- |
 | `tests/unit/` | Fast, isolated tests |
-| `tests/integration/` | FFmpeg and `redis-server` installed; they run a real ARQ worker against local stand-ins |
+| `tests/integration/` | FFmpeg and `redis-server` installed (and `openssl` for two HTTPS tests); they run a real ARQ worker against local stand-ins |
 
-A test that needs a missing program is skipped, unless `REQUIRE_SERVICES=1` is set, as it is in CI. `uv run pytest -n
-auto` runs tests in parallel. Select a group by its directory: the `unit` and `integration` markers are not on every
+A test whose FFmpeg or Redis is missing is skipped, unless `REQUIRE_SERVICES=1` is set, as it is in CI. `uv run pytest
+-n auto` runs tests in parallel. Select a group by its directory: the `unit` and `integration` markers are not on every
 test.
 
 Code standards: Ruff formatting at 88 characters, PyStrict-aligned Ruff rules, BasedPyright strict mode, docstrings on

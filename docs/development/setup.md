@@ -176,8 +176,8 @@ docker compose up -d --build app
 **Problem: `uv: command not found`**
 
 ```bash
-# Add UV to your PATH
-export PATH="$HOME/.cargo/bin:$PATH"
+# Add UV to your PATH (the installer puts it in ~/.local/bin)
+export PATH="$HOME/.local/bin:$PATH"
 
 # Or reinstall
 curl -LsSf https://astral.sh/uv/install.sh | sh
@@ -335,11 +335,11 @@ git push -u origin feat/your-feature
 # Run all tests
 uv run pytest tests/ -v
 
-# Run specific test file
-uv run pytest tests/unit/test_api.py -v
+# Run specific test file (--no-cov: one file cannot reach the coverage gate)
+uv run pytest tests/unit/test_api.py -v --no-cov
 
 # Run specific test
-uv run pytest tests/unit/test_api.py::TestHealthEndpoint -v
+uv run pytest tests/unit/test_api.py::TestHealthEndpoint -v --no-cov
 
 # Run with coverage
 uv run pytest tests/ --cov=src/audio_processor --cov-report=html

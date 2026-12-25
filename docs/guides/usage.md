@@ -49,8 +49,9 @@ deepgram nova-3: 127 words, 2 speakers, 62 s of audio, cost $0.005804 (requests 
 
 The folder then holds the eight output files and `raw/`, with the vendor's response and `run.json`.
 
-- **Running it again** with the same file and options reuses the saved response and sends nothing. Another file or
-  other options are refused for that folder.
+- **Running it again** with the same file and options reuses the saved response and sends nothing. Another file,
+  vendor, language, key terms or summary choice is refused for that folder. Adding `--cross-check` to a rerun is
+  accepted, and sends only the second vendor's request.
 - **`--cross-check`** also asks the second vendor, at a second fee, and lists the differences in `review.json`. It
   needs both keys. If only the second vendor fails, the transcript is written and the exit status is 3.
 - **`--summary`** asks Deepgram for a summary of English audio. ElevenLabs has none, so it is skipped there. A summary
