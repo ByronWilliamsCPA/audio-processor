@@ -15,8 +15,8 @@ the output files.
 
 !!! warning "What has been seen working"
     Both ways were run against a local stand-in vendor that answers with responses recorded from Deepgram and
-    ElevenLabs for a synthetic one-minute meeting. We have no record of this service completing a call to either real
-    vendor, and no real meeting has been transcribed with it.
+    ElevenLabs, and against both vendors themselves for a synthetic one-minute meeting only
+    ([ADR-005](../planning/adr/adr-005-asr-provider-strategy.md)). No real meeting has been transcribed with it.
 
 ## Install
 
@@ -53,7 +53,11 @@ The folder then holds the eight output files and `raw/`, with the vendor's respo
   vendor, language, key terms or summary choice is refused for that folder. Adding `--cross-check` to a rerun is
   accepted, and sends only the second vendor's request.
 - **`--cross-check`** also asks the second vendor, at a second fee, and lists the differences in `review.json`. It
-  needs both keys. If only the second vendor fails, the transcript is written and the exit status is 3.
+  needs both keys. If only the second vendor fails, the transcript is written and the exit status is 3. A second vendor
+  that is slow to answer can lose its place in the files: they are written, and the command then waits for the rest of
+  `JOB_TIMEOUT_SECONDS` so that an answer you paid for is still saved. The same command again uses it.
+- **Without the second key**, a rerun with `--cross-check` still writes a saved first answer. It is refused if a second
+  answer is saved too, because the new files would drop the comparison you paid for.
 - **`--summary`** asks Deepgram for a summary of English audio. ElevenLabs has none, so it is skipped there. A summary
   from a live Deepgram test stated something that was not said
   ([ADR-005](../planning/adr/adr-005-asr-provider-strategy.md)), so check it against the transcript.
@@ -61,6 +65,7 @@ The folder then holds the eight output files and `raw/`, with the vendor's respo
   [API reference](../api-reference.md#codes-of-a-recording-or-a-job) lists the codes.
 - **`OUTCOME_UNKNOWN`** means an earlier call may have been billed and saved no response. The command will not send it
   again until you delete the `*.call-started.json` file in `raw/`, which allows one more call that may be billed again.
+  It says so for the cross-check too.
 
 ## The HTTP service
 

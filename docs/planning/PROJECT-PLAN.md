@@ -26,10 +26,11 @@ SPDX-License-Identifier: CC-BY-4.0
 Audio Processor turns a recording of a meeting or call into a transcript that the rest of the document pipeline can
 search. It sends the audio to an outside speech-to-text service, then writes the result in several formats.
 
-**There is no record of it producing a real transcript.** When this plan was written, the call to the speech-to-text
+**When this plan was written there was no record of it producing a real transcript.** The call to the speech-to-text
 vendor used a function that did not exist, and the tests replaced that function with a fake. The review explains how this
-went unseen. The call has since been rewritten and runs against a local stand-in for the vendor, but no call to a real
-vendor by this service is on record, so goal 1 is not yet met.
+went unseen. The call has since been rewritten. Both vendors have now answered real calls for a synthetic one-minute clip
+([ADR-005](./adr/adr-005-asr-provider-strategy.md)). No real meeting has been transcribed, so goal 1 is met for that clip
+only.
 
 ## Goals
 

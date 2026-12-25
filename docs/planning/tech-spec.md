@@ -15,7 +15,8 @@ source: "/plan command generation"
 > **How to read this**: This page describes the design as the code has it, and marks targets as targets. Code that exists
 > is not the same as behaviour that has been seen: the
 > [Level 1 page](../architecture/diagrams/level-1/index.md#what-has-been-seen-working) says what has been seen working.
-> No call to a real vendor by this service is on record.
+> Calls to the real vendors are on record only for a synthetic one-minute clip
+> ([ADR-005](./adr/adr-005-asr-provider-strategy.md)).
 
 ## TL;DR
 
@@ -275,7 +276,7 @@ These are targets. Only the memory of the quality check has been measured.
 
 | Metric | Target | Measurement |
 | -------- | -------- | ------------- |
-| **Processing Speed** | < 0.2x real-time | Not measured with a real vendor |
+| **Processing Speed** | < 0.2x real-time | Not measured on a recording of realistic length |
 | **API Response Time** | < 200ms (submit), < 50ms (status) | Not measured |
 | **Throughput** | 2 concurrent jobs per worker to begin with (`WORKER_MAX_JOBS`) | Not load tested |
 | **Memory** | Quality check < 150 MB for any file length; < 2GB per worker | The plan records about 134 MB for the quality check of a four hour file; the worker is not measured |

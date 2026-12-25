@@ -57,7 +57,8 @@ The audio processor is a pipeline service. By design it:
 4. Writes the transcript files and a Docling document for the rest of the
    pipeline (ADR-009).
 
-These steps have run with stand-ins for the vendors, not with a real vendor. The
+These steps have run with stand-ins for the vendors, and with the real vendors on
+a synthetic one-minute clip only. The
 [Level 1 page](diagrams/level-1/index.md) shows the components and what has been
 seen working, and [PROJECT-PLAN.md](../planning/PROJECT-PLAN.md) tracks the work.
 

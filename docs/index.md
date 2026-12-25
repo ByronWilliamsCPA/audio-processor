@@ -13,8 +13,9 @@ Audio Processor is Prepare-Audio, the audio track of the Foundry RAG pipeline. I
 it to Deepgram or ElevenLabs, and writes a draft transcript with numbered speakers, subtitles, a Docling document and
 `TranscriptMetadata.json`.
 
-It has been run against a local stand-in vendor that answers with recorded responses. We have no record of it completing
-a call to either real vendor.
+It has been run against a local stand-in vendor that answers with recorded responses, and against Deepgram and
+ElevenLabs for a synthetic one-minute meeting only
+([ADR-005](planning/adr/adr-005-asr-provider-strategy.md)). No real meeting has been transcribed with it.
 
 ## Quick start
 

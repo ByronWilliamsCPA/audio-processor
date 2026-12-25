@@ -75,6 +75,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   "Security Gate Validation" no longer accepts a skipped scan
 - ci: the placeholder fuzzing setup is replaced by an Atheris harness for the vendor response parsers and output files,
   and the weekly mutation job runs mutmut on those modules with a minimum score of 80%
+- Documentation: the README, API reference, guides, architecture page and policy pages now describe the service as it
+  is built, and say how far it is proven. `SECURITY.md` no longer names libraries and controls the code does not have;
+  this corrects the description and is not a security fix
 
 ### Fixed
 

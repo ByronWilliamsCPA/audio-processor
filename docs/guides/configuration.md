@@ -125,7 +125,7 @@ A caller may pass `callback_url` with an upload. Callbacks are off until you nam
 | `CALLBACK_ALLOW_HTTP` | `false` | Also allow `http` |
 | `CALLBACK_TIMEOUT_SECONDS` | `10.0` | 0.1 to 60. Limit of one attempt |
 | `CALLBACK_MAX_ATTEMPTS` | `3` | 1 to 10 |
-| `PUBLIC_BASE_URL` | empty | `http` or `https` address clients use, put before `output_uri` in the last callback |
+| `PUBLIC_BASE_URL` | empty | `http` or `https` address clients use, put before `output_uri` in the last callback. No query or fragment, not even a bare `?` or `#` |
 
 ## Logging
 

@@ -34,8 +34,9 @@ cross-check and status callbacks.
 
 ## How far it is proven
 
-The service and the command line were run against a local stand-in vendor answering with recorded responses. We have
-no record of the service completing a call to a real vendor, and no real meeting has been transcribed with it. Neither
+The service and the command line were run against a local stand-in vendor answering with recorded responses, and
+against Deepgram and ElevenLabs for a synthetic one-minute meeting only
+([ADR-005](../planning/adr/adr-005-asr-provider-strategy.md)). No real meeting has been transcribed with it. Neither
 Ingest nor Unify has been connected to it. The [plan](../planning/PROJECT-PLAN.md) records the state of each part.
 
 ## Where to go next

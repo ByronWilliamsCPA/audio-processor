@@ -13,8 +13,9 @@ This page describes what the code does today. A running service also serves the 
 with browsable copies at `/docs` and `/redoc`.
 
 The requests, responses and codes below were checked against a running API, worker and Redis, with a local stand-in
-vendor that answers with recorded Deepgram and ElevenLabs responses. `INTERNAL_ERROR` was not provoked. We have no
-record of this service completing a call to either real vendor.
+vendor that answers with recorded Deepgram and ElevenLabs responses. `INTERNAL_ERROR` was not provoked. Calls to the
+real vendors are on record only for a synthetic one-minute meeting
+([ADR-005](planning/adr/adr-005-asr-provider-strategy.md)).
 
 ## Authentication and limits
 
@@ -240,6 +241,10 @@ Options of `process`:
 `process` keeps the vendor's responses and `raw/run.json` in the output directory. A rerun with the same file and
 options sends nothing. Another file, provider, language, key terms or summary choice is refused for that
 directory. Adding `--cross-check` to a rerun is accepted, and sends only the second vendor's request.
+
+When the second vendor's share of the time runs out, the files are written without its answer and the command then
+waits for the rest of `JOB_TIMEOUT_SECONDS`, so that a late answer is still saved for the next run. Without the second
+key, a rerun with `--cross-check` writes a saved first answer, and is refused if a second answer is saved too.
 
 ## Python modules
 
