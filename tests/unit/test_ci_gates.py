@@ -96,6 +96,42 @@ def test_a_gate_keeps_its_required_name_and_always_runs(
     assert job["if"] == "always()"
 
 
+@pytest.mark.parametrize(
+    ("workflow", "job_id", "needed"),
+    [
+        ("ci.yml", "gate", ["ci", "media"]),
+        ("security-analysis.yml", "security-gate-validation", ["security"]),
+        ("pr-validation.yml", "validation-summary", ["dead-code", "link-check"]),
+        ("reuse.yml", "gate", ["reuse"]),
+    ],
+    ids=_GATE_IDS,
+)
+def test_a_gate_waits_for_its_jobs_and_cannot_ignore_a_failure(
+    workflow: str, job_id: str, needed: list[str]
+) -> None:
+    job = _job(workflow, job_id)
+
+    # The other tests run over whatever a gate needs, so dropping a job from
+    # the list would pass them all.
+    assert job["needs"] == needed
+    assert "continue-on-error" not in job
+    for step in job["steps"]:
+        assert "continue-on-error" not in step
+        if "run" in step:
+            assert "if" not in step
+
+
+def test_the_integration_job_always_runs_and_allows_no_skip() -> None:
+    job = _job("ci.yml", "media")
+    run = _step(job, "Run tests that need FFmpeg and Redis")
+
+    assert "if" not in job
+    assert "continue-on-error" not in job
+    assert all("continue-on-error" not in step for step in job["steps"])
+    assert run["env"]["REQUIRE_SERVICES"] == "1"
+    assert "pytest tests/integration " in run["run"]
+
+
 @pytest.mark.parametrize(("workflow", "job_id", "name", "step"), _GATES, ids=_GATE_IDS)
 def test_a_gate_passes_when_everything_it_needs_passed(
     workflow: str, job_id: str, name: str, step: str, tmp_path: Path
