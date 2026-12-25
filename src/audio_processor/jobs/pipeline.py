@@ -219,15 +219,11 @@ def require_second_vendor(primary: str | None, raw_dir: Path) -> None:
 
     Once the first vendor's response is saved the job is not refused any more,
     because that would lose work that was paid for. The cross-check then fails
-    by itself.
+    by itself. The refusal is ``require_second_key``'s.
 
     Args:
         primary (str | None): The job's vendor; None means the configured one.
         raw_dir (Path): Where the job's vendor responses are saved.
-
-    Raises:
-        TranscriptionError: With ``ASR_NOT_CONFIGURED`` if the second vendor's
-            key is missing or unusable.
     """
     try:
         if RawStore(raw_dir).load_latest(
@@ -262,14 +258,13 @@ def require_second_key(primary: str | None) -> None:
 def cross_check_deadline(deadline: StageDeadline) -> StageDeadline:
     """Give the second vendor what is left, less the time to write the files.
 
+    An attempt whose own budget ran out raises ``JobTimeoutError``.
+
     Args:
         deadline (StageDeadline): The attempt's time budget.
 
     Returns:
         StageDeadline: The second vendor's budget, possibly already used up.
-
-    Raises:
-        JobTimeoutError: If the attempt's own budget ran out.
     """
     reserve = min(
         _MAX_WRITE_RESERVE_SECONDS,

@@ -60,6 +60,9 @@ def _require_artifact_names(artifacts: Mapping[str, str]) -> None:
 def write_artifacts(directory: Path, artifacts: Mapping[str, str]) -> tuple[str, ...]:
     """Write output files into a folder, each one whole or not at all.
 
+    A name that is not an artifact name is refused with ``ValueError`` before
+    anything is written.
+
     Args:
         directory (Path): Existing folder.
         artifacts (Mapping[str, str]): File name to content. Only names in
@@ -67,9 +70,6 @@ def write_artifacts(directory: Path, artifacts: Mapping[str, str]) -> tuple[str,
 
     Returns:
         tuple[str, ...]: The names written.
-
-    Raises:
-        ValueError: If a name is not an artifact name.
     """
     _require_artifact_names(artifacts)
     for name, content in artifacts.items():
@@ -140,6 +140,9 @@ class ArtifactStore:
     def write(self, job_id: str, artifacts: Mapping[str, str]) -> tuple[str, ...]:
         """Write the output files of a job, each one whole or not at all.
 
+        A name that is not an artifact name is refused with ``ValueError``
+        before the job's folder is made.
+
         Args:
             job_id (str): Job identifier.
             artifacts (Mapping[str, str]): File name to content. Only names in
@@ -147,9 +150,6 @@ class ArtifactStore:
 
         Returns:
             tuple[str, ...]: The names written.
-
-        Raises:
-            ValueError: If a name is not an artifact name.
         """
         _require_artifact_names(artifacts)
         return write_artifacts(self.make_job_dir(job_id), artifacts)

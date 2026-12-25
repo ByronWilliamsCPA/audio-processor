@@ -217,16 +217,15 @@ def _require_same(saved: _Run, asked: _Run) -> None:
 def _record_run(raw_dir: Path, run: _Run) -> _Run:
     """Say what the folder is used for, before anything is sent from it.
 
+    A folder another run claimed first for something else is refused with
+    ``ValidationError``.
+
     Args:
         raw_dir (Path): The output directory's ``raw`` folder.
         run (_Run): This run.
 
     Returns:
         _Run: The record now in the folder.
-
-    Raises:
-        ValidationError: If another run claimed the folder first for something
-            else.
     """
     # #CRITICAL: concurrency: exclusive creation, so two commands started
     # together on one folder cannot both take it, and one then be handed the
@@ -255,7 +254,9 @@ def process_file(source: Path, output_dir: Path, options: LocalOptions) -> JobRe
 
     Nothing is paid for until the keys, the file and the output directory have
     been checked. A response saved by an earlier run of the same recording and
-    options is used instead of a new call.
+    options is used instead of a new call. A missing key, audio that cannot be
+    used and a failed transcription raise the stages' own ``ProjectBaseError``;
+    an output directory that cannot be written raises ``OSError``.
 
     Args:
         source (Path): Audio or video file.
@@ -269,9 +270,6 @@ def process_file(source: Path, output_dir: Path, options: LocalOptions) -> JobRe
 
     Raises:
         ValidationError: If the file or the output directory is refused.
-        ProjectBaseError: If a key is missing, the audio cannot be used or the
-            transcription fails.
-        OSError: If the output directory cannot be written.
     """
     # Keys first: nothing is worth doing without them.
     _ = create_provider(settings, options.provider)

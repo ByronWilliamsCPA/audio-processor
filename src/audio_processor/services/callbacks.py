@@ -384,9 +384,9 @@ class CallbackSender:
         headers = {"Content-Type": "application/json"}
         if secret is not None:
             headers[SECRET_HEADER] = secret.get_secret_value()
-        if self._client is None:
-            self._client = httpx.AsyncClient()
         limit = settings.callback_timeout_seconds
+        if self._client is None:
+            self._client = httpx.AsyncClient(timeout=limit)
         async with self._slots:
             try:
                 # #EDGE: timing: httpx limits each read and write, so a receiver

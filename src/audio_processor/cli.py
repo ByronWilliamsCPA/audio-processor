@@ -224,8 +224,9 @@ def _summary(result: "JobResult", output_dir: Path) -> list[str]:
     help="Also ask the other vendor, at a second fee; see review.json.",
 )
 @click.pass_context
-def process(  # noqa: PLR0917 - click passes one argument per option
+def process(
     ctx: click.Context,
+    *,
     file: Path,
     output_dir: Path,
     provider: str | None,
