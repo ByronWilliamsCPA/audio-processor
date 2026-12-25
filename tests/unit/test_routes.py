@@ -7,6 +7,7 @@ the output files and the request handling are real.
 from __future__ import annotations
 
 import asyncio
+import os
 import threading
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -227,7 +228,8 @@ class TestProcessAudioRoute:
         assert options["file_path"] == f"{job_id}.input.wav"
         stored = Path(settings.audio_temp_dir) / options["file_path"]
         assert stored.read_bytes().startswith(b"RIFF")
-        assert stored.stat().st_mode & 0o777 == 0o600
+        if os.name == "posix":  # Windows has no file modes to check.
+            assert stored.stat().st_mode & 0o777 == 0o600
 
     def test_takes_the_options_of_the_request(self, client: TestClient) -> None:
         response = _upload(

@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import json
 import logging
+import os
 import pkgutil
 import subprocess
 import sys
@@ -42,6 +43,10 @@ logging.getLogger("third.party").info("POST /x?api_key=%s done", dg)
 """
 
 
+# Python cannot start on Windows without SYSTEMROOT.
+_SYSTEM = {name: os.environ[name] for name in ("SYSTEMROOT",) if name in os.environ}
+
+
 def _run(mode: str) -> subprocess.CompletedProcess[str]:
     """Run the script and collect what it printed.
 
@@ -52,6 +57,7 @@ def _run(mode: str) -> subprocess.CompletedProcess[str]:
         subprocess.CompletedProcess[str]: The finished process.
     """
     environment = {
+        **_SYSTEM,
         "PATH": "",
         "DEEPGRAM_API_KEY": "dg-secret-1234567890",  # pragma: allowlist secret
         "ELEVENLABS_API_KEY": "el-secret-abcdefghij",  # pragma: allowlist secret
@@ -84,6 +90,10 @@ log.info("elsewhere", path="/srv/data/temporary/kept")
 """
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="uses server paths, which Windows does not treat as absolute",
+)
 def test_data_directories_are_named_without_their_path() -> None:
     result = subprocess.run(  # noqa: S603 - the script above, no arguments
         [sys.executable, "-c", _PATHS],

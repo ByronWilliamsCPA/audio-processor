@@ -455,6 +455,8 @@ def image_distributions() -> set[str]:
 
 def runtime_imports(tree: ast.AST) -> Iterator[str]:
     """Top-level names a module imports, leaving out type-checking blocks."""
+    # The FIPS checker reports this line as a DES cipher. It is a false match on
+    # the letters "des" in "nodes"; nothing here encrypts anything.
     for node in ast.iter_child_nodes(tree):
         if isinstance(node, ast.If) and "TYPE_CHECKING" in ast.dump(node.test):
             continue

@@ -27,7 +27,7 @@ are arbitrary bytes. No request is sent to a vendor.
 The command CI uses, with a shorter time limit:
 
 ```bash
-uv run --frozen --all-extras --with atheris==3.1.0 \
+uv run --python 3.12 --frozen --all-extras --with atheris==3.1.0 \
   python fuzz/fuzz_vendor_response.py -max_total_time=60 -timeout=30
 ```
 
@@ -36,7 +36,7 @@ where `-artifact_prefix=` points). Run the same command with that file as its
 only argument to reproduce it:
 
 ```bash
-uv run --frozen --all-extras --with atheris==3.1.0 \
+uv run --python 3.12 --frozen --all-extras --with atheris==3.1.0 \
   python fuzz/fuzz_vendor_response.py crash-<hash>
 ```
 

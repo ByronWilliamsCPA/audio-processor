@@ -105,6 +105,9 @@ print(json.dumps(sorted(d.metadata["Name"].lower() for d in distributions())))
 """
 
 
+TEARDOWN = ("down", "--volumes", "--remove-orphans", "--timeout", "30")
+
+
 def passed(message: str) -> None:
     """Report one thing that was seen to work."""
     print(f"ok: {message}", flush=True)
@@ -416,6 +419,17 @@ def check_exposure(stack: Stack) -> None:
     check(not left.strip(), "no temporary file is left after the jobs")
 
 
+def clean_up(stack: Stack, *arguments: str) -> None:
+    """Run a command after a failed check, reporting instead of raising.
+
+    A second failure here would replace the message of the check that failed.
+    """
+    try:
+        print(stack.compose(*arguments), file=sys.stderr)
+    except (SystemExit, OSError, subprocess.SubprocessError) as error:
+        print(f"could not run compose {arguments[0]}: {error}", file=sys.stderr)
+
+
 def run(stack: Stack, args: argparse.Namespace) -> None:
     """Run one stack from start to teardown."""
     print(f"== {stack.name}: project {stack.project}, port {stack.port}", flush=True)
@@ -443,10 +457,11 @@ def run(stack: Stack, args: argparse.Namespace) -> None:
         stack.compose("stop", "worker", timeout=120)
         check(time.monotonic() - started < 30, "the idle worker stops promptly")
     except BaseException:
-        print(stack.compose("logs", "--tail", "80"), file=sys.stderr)
+        clean_up(stack, "logs", "--tail", "80")
+        clean_up(stack, *TEARDOWN)
         raise
-    finally:
-        stack.compose("down", "--volumes", "--remove-orphans", "--timeout", "30")
+    # After a passing run, a teardown that fails is itself a failure.
+    stack.compose(*TEARDOWN)
 
 
 def main() -> None:

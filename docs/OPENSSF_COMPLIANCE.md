@@ -105,7 +105,7 @@ service, and weekly)
 **How to run locally**:
 
 ```bash
-uv run --frozen --all-extras --with atheris==3.1.0 \
+uv run --python 3.12 --frozen --all-extras --with atheris==3.1.0 \
   python fuzz/fuzz_vendor_response.py -max_total_time=60
 ```
 

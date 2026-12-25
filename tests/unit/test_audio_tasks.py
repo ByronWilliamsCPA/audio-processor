@@ -11,6 +11,7 @@ import asyncio
 import hashlib
 import json
 import stat
+import sys
 import threading
 import uuid
 from datetime import UTC, datetime
@@ -31,7 +32,7 @@ from pydantic import SecretStr
 from audio_processor.asr.base import ASRRequest
 from audio_processor.core.config import settings
 from audio_processor.core.exceptions import TranscriptionError, ValidationError
-from audio_processor.core.job_files import upload_path, work_dir
+from audio_processor.core.job_files import sweep_orphans, upload_path, work_dir
 from audio_processor.core.job_store import InMemoryJobStore
 from audio_processor.core.models import AudioJobInput, PreparedAudio
 from audio_processor.jobs import pipeline
@@ -55,6 +56,7 @@ class Converter:
         self.error: Exception | None = None
         # While set, ``prepare`` waits for it before writing.
         self.gate: threading.Event | None = None
+        self.entered = threading.Event()
         self.finished = threading.Event()
 
     def prepare(
@@ -65,6 +67,7 @@ class Converter:
         timeout_seconds: float | None = None,
     ) -> PreparedAudio:
         _ = input_path, timeout_seconds
+        self.entered.set()
         if self.gate is not None:
             assert self.gate.wait(timeout=10)
         if self.error is not None:
@@ -213,6 +216,21 @@ async def _until(condition: Callable[[], Awaitable[bool]]) -> None:
             await anyio.sleep(0.01)
 
 
+async def _assert_nothing_left(job: Job, vendor: FakeVendor) -> None:
+    """Assert that a job abandoned during a vendor call leaves no file.
+
+    Windows cannot delete a file that the abandoned call still has open, so
+    there the sweep has to remove it once the call has let go.
+    """
+    if sys.platform == "win32":
+        vendor.release.set()
+        with anyio.fail_after(10):
+            while job.left_over():
+                await sweep_orphans(job.temp, job.store, older_than_seconds=3600)
+                await anyio.sleep(0.05)
+    assert job.left_over() == []
+
+
 async def test_a_job_completes_with_real_facts_and_files(
     job: Job, converter: Converter, vendor: FakeVendor
 ) -> None:
@@ -242,6 +260,7 @@ async def test_a_job_completes_with_real_facts_and_files(
     assert len(json.dumps(record)) < 10_000
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no file modes")
 async def test_the_transcript_folders_are_for_their_owner_only(
     job: Job, converter: Converter
 ) -> None:
@@ -396,7 +415,7 @@ async def test_a_vendor_that_does_not_answer_times_the_job_out(
     record = await job.record()
     assert record["status"] == "failed"
     assert record["error_code"] == "ASR_TIMEOUT"
-    assert job.left_over() == []
+    await _assert_nothing_left(job, vendor)
 
 
 async def test_a_retry_the_budget_cannot_reach_is_not_waited_for(
@@ -580,13 +599,11 @@ async def test_an_interrupted_last_attempt_ends_as_failed(
         busy = vendor.received
     else:
         converter.gate = threading.Event()
-        busy = threading.Event()
+        busy = converter.entered
     await job.submit()
     task = asyncio.create_task(job.run(attempt=3))
-    if in_vendor_call:
-        await _wait_for(busy)
-    else:
-        await _until(job.is_preparing)
+    # Cancel only once the call or the conversion thread is really running.
+    await _wait_for(busy)
 
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -596,7 +613,7 @@ async def test_an_interrupted_last_attempt_ends_as_failed(
     expected = "OUTCOME_UNKNOWN" if in_vendor_call else "INTERNAL_ERROR"
     assert record["status"] == "failed"
     assert record["error_code"] == expected
-    assert job.left_over() == []
+    await _assert_nothing_left(job, vendor)
     vendor.release.set()
     if converter.gate is not None:
         converter.gate.set()
