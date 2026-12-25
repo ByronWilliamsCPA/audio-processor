@@ -121,9 +121,9 @@ class TestRateLimit:
         monkeypatch.setattr(settings, "rate_limit_window_seconds", 60)
         reset_rate_limits()
 
-        await rate_limit(_fake_request(), x_api_key="made-up-1")
+        await rate_limit(_fake_request(), "made-up-1")
         with pytest.raises(HTTPException) as exc:
-            await rate_limit(_fake_request(), x_api_key="made-up-2")
+            await rate_limit(_fake_request(), "made-up-2")
 
         assert exc.value.status_code == 429
 

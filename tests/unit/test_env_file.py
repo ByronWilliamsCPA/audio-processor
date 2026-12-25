@@ -16,7 +16,7 @@ _SOURCES = str(Path(__file__).resolve().parents[2] / "src")
 
 def test_the_env_file_is_read_and_the_environment_wins(tmp_path: Path) -> None:
     (tmp_path / ".env").write_text(
-        "DEEPGRAM_API_KEY=from-the-file\nLOG_LEVEL=WARNING\nNOT_A_SETTING=1\n"
+        "DEEPGRAM_API_KEY=from-the-file\nLOG_LEVEL=WARNING\nNOT_A_SETTING=1\n"  # pragma: allowlist secret
     )
     env = {k: v for k, v in os.environ.items() if k != "DEEPGRAM_API_KEY"}
 

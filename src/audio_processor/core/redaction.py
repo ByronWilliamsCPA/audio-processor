@@ -24,7 +24,7 @@ _PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
         r"(?i)\b(xi-api-key|x-api-key|api[_-]?key|authorization|password|secret)"
         r"([\"']?\s*[:=]\s*[\"']?)[^\s\"',;&}]+"
     ),
-    # Credentials inside a URL: "redis://user:password@host"
+    # Credentials inside a URL: "redis://user:password@host"  # pragma: allowlist secret
     re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)()[^/\s:@]*:[^/\s@]+(?=@)"),
 )
 
