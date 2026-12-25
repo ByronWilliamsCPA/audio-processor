@@ -18,6 +18,13 @@ from pathlib import Path
 
 import pytest
 
+from audio_processor.core.config import Settings, settings
+
+# A developer's .env must not decide what the tests do, nor hand them a real
+# key. Forget anything already read from it.
+Settings.model_config["env_file"] = None
+settings.__init__()
+
 # ============================================================================
 # Test Fixture Paths
 # ============================================================================

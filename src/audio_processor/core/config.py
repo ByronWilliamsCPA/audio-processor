@@ -24,6 +24,9 @@ class Settings(BaseSettings):
     """
 
     model_config = SettingsConfigDict(
+        # Read from the working directory if present; the environment wins.
+        env_file=".env",
+        env_file_encoding="utf-8",
         env_prefix="",  # No prefix - use exact env var names
         case_sensitive=False,
         extra="ignore",
