@@ -602,6 +602,9 @@ def _merge_numbers(parts: Sequence[_Part]) -> list[_Part]:
 def is_capitalised(words: Sequence[SpokenWord], index: int) -> bool:
     """Tell whether a word looks like a name.
 
+    A whole utterance standing in for its words is never counted: its first
+    capital only starts a sentence.
+
     Args:
         words (Sequence[SpokenWord]): The transcript's words.
         index (int): Word to test.
@@ -611,6 +614,8 @@ def is_capitalised(words: Sequence[SpokenWord], index: int) -> bool:
     """
     letters = [c for c in words[index].text if c.isalpha()]
     if index == 0 or not letters or not letters[0].isupper():
+        return False
+    if words[index].word_index is None:
         return False
     if words[index].text.strip(".,!?;:\"'").lower() in STOP_CAPS:
         return False

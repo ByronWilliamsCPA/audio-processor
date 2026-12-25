@@ -308,3 +308,25 @@ def test_the_summary_stays_out_of_text_and_subtitles():
 def test_a_duration_that_cannot_be_right_is_refused(duration):
     with pytest.raises(ValidationError):
         render_artifacts(meeting(), make_context(audio_duration_seconds=duration))
+
+
+def test_utterances_without_word_timings_still_render_everything():
+    first = make_utterance(1, "We approved the budget of 4.7 million.", 0.0, 4.0)
+    second = make_utterance(2, "Thank you.", 5.0, 6.0, speaker="speaker_1")
+    result = make_result(
+        first.model_copy(update={"words": ()}),
+        second.model_copy(update={"words": ()}),
+    )
+    other = make_result(
+        make_utterance(1, "We approved the budget of 4.9 million.", 0.0, 4.0),
+        make_utterance(2, "Thank you.", 5.0, 6.0, speaker="speaker_1"),
+        provider="elevenlabs",
+    )
+
+    artifacts = render_artifacts(result, make_context(secondary_result=other))
+
+    assert "of 4.7 million." in " ".join(vtt_texts(artifacts["transcript.vtt"]))
+    assert srt_cues(artifacts["transcript.srt"])[-1][:2] == (5.0, 6.0)
+    assert '"number_differs"' in artifacts["review.json"]
+    assert '"contains_name"' not in artifacts["review.json"]
+    assert '"speech_ratio": 0.0556' in artifacts["TranscriptMetadata.json"]
