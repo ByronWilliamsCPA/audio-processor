@@ -15,7 +15,7 @@ for the run. It needs Docker with Compose 2.24.4 or later, and Python 3.12.
 
 It only ever removes the compose project it started (``--project`` plus the
 stack name), including that project's volumes, and refuses to start if that
-project already has containers.
+project already has containers or volumes.
 """
 
 from __future__ import annotations
@@ -180,24 +180,53 @@ class Stack:
             raise SystemExit(msg)
         return done.stdout or ""
 
-    def port_bindings(self, service: str) -> dict[str, list[dict[str, str]]]:
-        """Read which host ports Docker publishes for a service."""
-        container = self.compose("ps", "--quiet", service).split()[0]
+    def volumes(self) -> str:
+        """List the volumes that already belong to this compose project."""
+        label = f"label=com.docker.compose.project={self.project}"
         done = subprocess.run(
-            [
-                "docker",
-                "inspect",
-                "--format",
-                "{{json .HostConfig.PortBindings}}",
-                container,
-            ],
+            ["docker", "volume", "ls", "--quiet", "--filter", label],
             env=self.env,
             capture_output=True,
             text=True,
             check=True,
             timeout=60,
         )
-        return json.loads(done.stdout) or {}
+        return done.stdout.strip()
+
+    def inspect(self, service: str, template: str) -> str:
+        """Format what "docker inspect" knows about a service's container."""
+        container = self.compose("ps", "--quiet", service).split()[0]
+        done = subprocess.run(
+            ["docker", "inspect", "--format", template, container],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=60,
+        )
+        return done.stdout
+
+    def port_bindings(self, service: str) -> dict[str, list[dict[str, str]]]:
+        """Read which host ports Docker publishes for a service."""
+        bindings = self.inspect(service, "{{json .HostConfig.PortBindings}}")
+        return json.loads(bindings) or {}
+
+    def command_lines(self, service: str) -> str:
+        """Read every command line of a service: as configured and as running.
+
+        The configured ones matter because Redis overwrites its own process
+        title, which would hide a password given to it as an argument.
+        """
+        configured = self.inspect(
+            service,
+            "{{json .Config.Entrypoint}} {{json .Config.Cmd}} "
+            "{{json .Config.Healthcheck}}",
+        )
+        # Every process of the container; one may end while the list is read.
+        running = self.compose(
+            "exec", "-T", service, "sh", "-c", "cat /proc/[0-9]*/cmdline; true"
+        )
+        return configured + running
 
     def request(
         self,
@@ -291,6 +320,21 @@ def check_results(stack: Stack, label: str, job_id: str, provider: str) -> None:
     passed(f"{label}: completed, {facts['word_count']} words, all files served")
 
 
+def check_media(stack: Stack, media: Path) -> None:
+    """Check that there is a recording of every file type the image accepts."""
+    accepted = stack.compose(
+        "exec",
+        "-T",
+        "worker",
+        "python",
+        "-c",
+        "from audio_processor.services.audio_converter import SUPPORTED_SUFFIXES;"
+        "print(*SUPPORTED_SUFFIXES)",
+    )
+    made = {path.suffix for path in media.iterdir()}
+    check(made == set(accepted.split()), "there is a recording of every accepted type")
+
+
 def run_jobs(stack: Stack, media: Path) -> int:
     """Submit every recording and check every job; return the number of jobs."""
     jobs = [
@@ -353,10 +397,12 @@ def check_exposure(stack: Stack) -> None:
             "exec", "-T", "redis", "sh", "-c", "unset REDISCLI_AUTH; redis-cli ping"
         )
         check("NOAUTH" in answer, "Redis refuses a client without the password")
-        command_line = stack.compose("exec", "-T", "redis", "cat", "/proc/1/cmdline")
+        shown = "".join(stack.command_lines(s) for s in ("redis", "app", "worker"))
         check(
-            stack.redis_password not in command_line,
-            "the Redis password is not in the process list",
+            "requirepass" in shown
+            and stack.redis_password not in shown
+            and stack.api_key not in shown,
+            "no password or key is in a command line or healthcheck",
         )
         status, _ = stack.request("/api/v1/status/x", key="not-a-key")
         check(status == 401, "the API refuses a wrong key")
@@ -373,9 +419,9 @@ def check_exposure(stack: Stack) -> None:
 def run(stack: Stack, args: argparse.Namespace) -> None:
     """Run one stack from start to teardown."""
     print(f"== {stack.name}: project {stack.project}, port {stack.port}", flush=True)
-    existing = stack.compose("ps", "--all", "--quiet").strip()
-    if existing:
-        msg = f"FAILED: project {stack.project} already has containers"
+    # The teardown removes volumes, so they must all be ones this run made.
+    if stack.compose("ps", "--all", "--quiet").strip() or stack.volumes():
+        msg = f"FAILED: project {stack.project} already has containers or volumes"
         raise SystemExit(msg)
     try:
         if not args.no_build:
@@ -388,6 +434,7 @@ def run(stack: Stack, args: argparse.Namespace) -> None:
         with tempfile.TemporaryDirectory() as directory:
             stack.compose("exec", "-T", "worker", "sh", "-c", MAKE_MEDIA)
             stack.compose("cp", "worker:/tmp/media/.", directory)
+            check_media(stack, Path(directory))
             jobs = run_jobs(stack, Path(directory))
         check_vendor_log(stack, jobs)
         check_exposure(stack)

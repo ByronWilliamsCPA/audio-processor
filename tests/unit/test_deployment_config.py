@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import re
+import shlex
 import sys
 import tomllib
 from functools import cache
@@ -83,6 +84,13 @@ TOOLING = {
     "SONAR_ORG": "scripts/check_quality_gate.py",
 }
 
+# What the image sets itself, where that differs from the Settings default.
+IMAGE_ENVIRONMENT = {
+    "ENVIRONMENT": "${BUILD_ENV}",
+    "AUDIO_TEMP_DIR": "/app/temp",
+    "ARTIFACT_DIR": "/app/artifacts",
+}
+
 # Defaults that depend on the machine, so .env.example cannot show them.
 MACHINE_DEPENDENT = {"ARTIFACT_DIR", "AUDIO_TEMP_DIR"}
 
@@ -99,7 +107,11 @@ ML_DISTRIBUTIONS = re.compile(
 )
 
 _INTERPOLATION = re.compile(r"(?<!\$)\$\{([A-Za-z_][A-Za-z0-9_]*)(:?[-?])?([^}]*)\}")
-_ENV_LINE = re.compile(r"^(# )?([A-Z][A-Z0-9_]*)=(.*)$")
+# Any spelling a dotenv reader or a person would take for an assignment, so that
+# a stale line cannot escape the checks by its spacing.
+_ENV_LINE = re.compile(
+    r"^\s*(#[#\s]*)?(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$"
+)
 
 
 class Override(list[Any]):
@@ -140,7 +152,7 @@ def env_example() -> list[tuple[str, str, bool]]:
         _ENV_LINE.match(line)
         for line in ENV_EXAMPLE.read_text(encoding="utf-8").splitlines()
     )
-    return [(m[2], m[3], bool(m[1])) for m in matches if m]
+    return [(m[2].upper(), m[3], bool(m[1])) for m in matches if m]
 
 
 def dockerfile_instructions() -> list[str]:
@@ -264,10 +276,13 @@ class TestCompose:
 
     @pytest.mark.parametrize("service", SERVICES)
     def test_passes_every_setting(self, stack: str, service: str) -> None:
-        environment = compose(stack)["services"][service]["environment"]
+        definition = compose(stack)["services"][service]
+        environment = definition["environment"]
 
         assert sorted(set(FIELDS) - set(NOT_PASSED) - set(environment)) == []
         assert sorted(set(environment) - set(FIELDS)) == []
+        # Values read from another file would escape the checks here.
+        assert "env_file" not in definition
 
     def test_api_and_worker_are_configured_alike(self, stack: str) -> None:
         services = compose(stack)["services"]
@@ -479,6 +494,18 @@ class TestImage:
 
         assert "--all-extras" not in dockerfile
         assert sorted(filter(ML_DISTRIBUTIONS.match, image_distributions())) == []
+
+    def test_environment_agrees_with_the_settings(self) -> None:
+        environment = {
+            name.upper(): value
+            for line in dockerfile_instructions()
+            if line.startswith("ENV ")
+            for name, value in (t.split("=", 1) for t in shlex.split(line[4:]))
+        }
+
+        assert IMAGE_ENVIRONMENT.items() <= environment.items()
+        for name in set(environment) & set(FIELDS) - set(IMAGE_ENVIRONMENT):
+            assert parsed(name, environment[name]) == default_of(name), name
 
     def test_code_is_readable_whatever_the_build_umask(self) -> None:
         # COPY keeps the modes of the build host, so the runtime stage must not
