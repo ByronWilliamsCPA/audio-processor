@@ -124,10 +124,12 @@ class TestSilence:
 
         assert metrics.silence_ratio == pytest.approx(0.4, abs=0.05)
 
+    # No noise at all is what noise suppression leaves in the pauses.
+    @pytest.mark.parametrize("noise", [0.00002, 0.0])
     def test_one_short_loud_thump_does_not_turn_quiet_speech_into_silence(
-        self, tmp_path: Path
+        self, tmp_path: Path, noise: float
     ) -> None:
-        signal = _speech_like(60, amplitude=0.008, noise=0.00002)
+        signal = _speech_like(60, amplitude=0.008, noise=noise)
         signal[100_000 : 100_000 + RATE // 5] = 0.9  # A 200 ms door slam.
 
         metrics = QualityAssessor().assess(_write(tmp_path / "thump.wav", signal))
@@ -174,6 +176,21 @@ class TestSilence:
         assert any("silence" in warning for warning in metrics.warnings)
         assert metrics.quality_level != QualityLevel.EXCELLENT
         assert not is_silent(metrics)
+
+    @pytest.mark.parametrize("where", ["start", "end"])
+    def test_padding_does_not_hide_that_a_sound_was_very_short(
+        self, tmp_path: Path, where: str
+    ) -> None:
+        # Padding is digital silence too, but it is not the background.
+        noisy = np.random.default_rng(3).normal(0.0, 0.00035, 20 * RATE)
+        burst = _tone(0.15, 0.3)
+        noisy[5 * RATE : 5 * RATE + burst.size] = burst
+        pad = np.zeros(5 * RATE)
+        signal = np.concatenate((pad, noisy) if where == "start" else (noisy, pad))
+
+        metrics = QualityAssessor().assess(_write(tmp_path / "padded.wav", signal))
+
+        assert metrics.silence_ratio == pytest.approx(1 - 0.15 / 25, abs=0.005)
 
     def test_sparse_speech_is_mostly_silent(self, tmp_path: Path) -> None:
         signal = _speech_like(20, amplitude=0.3, speaking_share=0.05)

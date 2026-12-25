@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Audio is prepared as 16 kHz mono FLAC that keeps the source timeline
+- ci: the `Check REUSE Compliance` gate job allows the runner's own domain, after it stopped reporting results
 - Only AAC, ASF/WMA, AVI, FLAC, Matroska/WebM, MOV/MP4/M4A, MP3, Ogg/Opus and WAV input is accepted
 - Silent recordings fail the job and are never sent to the transcription vendor
 - Silence and clipping are measured differently: silence is judged against typical loud frames rather than the single
@@ -41,6 +42,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Quality assessment no longer needs gigabytes of memory for long recordings
 - Converted audio is deleted when a later step fails
 - `/results` returns the quality report instead of null
+- A recording with only a fraction of a second of sound is reported as mostly silent instead of being rated
+  excellent
 
 ### Removed
 
@@ -57,6 +60,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not silently re-enable a job that cannot succeed.
 
 ### Added
+- docs(planning): add the ASR lessons review, rewrite `docs/planning/PROJECT-PLAN.md` as the single live plan, and add ADR-005 to ADR-011; ADR-001 and ADR-002 are superseded, ADR-003 and ADR-004 are amended, and older plans and drafts are marked as superseded
 - CI: Claude Tier 0 baseline PR review caller (`.github/workflows/claude-baseline-review.yml`), a thin caller of the org reusable in `ByronWilliamsCPA/.github`. Part of the org-wide tiered-pr-review rollout.
 - Initial project setup and structure
 - feat(preprocessing): audio preprocessing pipeline phases 1-4: FFmpeg-based format conversion and video audio extraction (`AudioConverter`), signal conditioning with resampling/normalization/DC-offset removal (`AudioConditioner`), SNR-based quality assessment (`QualityAssessor`), Silero VAD voice activity detection (`VADProcessor`), Deepgram Nova-2 transcription with diarization and summarization (`DeepgramTranscriptionClient`), multi-format transcript output (`ArtifactGenerator`), and ARQ background job orchestration (`process_audio_job`) with Redis-backed status tracking

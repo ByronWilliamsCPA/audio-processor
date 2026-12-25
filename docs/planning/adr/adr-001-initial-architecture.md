@@ -11,9 +11,14 @@ component: Development-Tools
 source: "/plan command generation"
 ---
 
-> **Status**: Accepted
+> **Status**: Superseded on 2026-12-25 by [ADR-005](./adr-005-asr-provider-strategy.md) (speech-to-text vendors),
+> [ADR-009](./adr-009-turn-ordered-dom-and-transcript-metadata.md) (output format) and
+> [ADR-011](./adr-011-arq-as-the-job-queue.md) (job queue)
 > **Date**: 2025-12-04
 > **Supersedes**: None
+> **Read this as history.** The error rates and prices below were never measured here and are out of date. The local
+> Whisper path for sensitive audio was never built. See
+> [ADR-008](./adr-008-no-accuracy-claims-without-a-reference.md) for what may be claimed about accuracy.
 > **Note (2026-10-02)**: The pipeline names used below were retired. "image_detection" is now Prepare-Doc
 > (image-preprocessing-detector); see [Pipeline Level 0](../../architecture/pipeline-level-0.md).
 

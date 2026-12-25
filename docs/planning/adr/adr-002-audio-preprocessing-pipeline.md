@@ -10,13 +10,15 @@ component: Development-Tools
 source: "Audio preprocessing research paper analysis"
 ---
 
-> **Status**: Accepted
+> **Status**: Superseded on 2026-12-25 by [ADR-006](./adr-006-minimal-audio-conditioning.md)
 > **Date**: 2025-12-04
 > **Supersedes**: None
+> **Read this as history.** The promised accuracy gain was never measured. Silence cutting and loudness changes were
+> never connected to the pipeline, and their code is removed.
 > **Related**: [ADR-001](./adr-001-initial-architecture.md)
 > **Implementation status (2026-10-02)**: `AudioConditioner` and `VADProcessor` exist in `services/` but have no
 > production callers; the live pipeline runs FFmpeg conversion and quality assessment, then Deepgram. See the
-> [Level 1 architecture](../../architecture/diagrams/level-1/index.md). The decision below is unchanged.
+> [Level 1 architecture](../../architecture/diagrams/level-1/index.md).
 
 ## TL;DR
 

@@ -1,5 +1,5 @@
 ---
-title: "ADR-003: Async Execution Model — Blocking Work, Timeouts, and Cancellation"
+title: "ADR-003: Async Execution Model (Blocking Work, Timeouts, and Cancellation)"
 schema_type: planning
 status: published
 owner: core-maintainer
@@ -7,14 +7,15 @@ purpose: "Define the binding contract for where blocking work runs, how timeouts
 tags:
   - adr
   - architecture
-  - concurrency
+  - performance
 component: Development-Tools
 source: "Systems design review 2026-07-02"
 ---
 
-> **Status**: Accepted
+> **Status**: Accepted, amended on 2026-12-25 (see [Amendment](#amendment-2026-12-25))
 > **Date**: 2026-07-02
 > **Supersedes**: None
+> **Amended by**: [ADR-007](./adr-007-raw-responses-and-billed-calls.md) (section 4)
 > **Relates to**: ADR-001 (Deepgram-centric pipeline), systems design review findings 3, 5, 6
 
 ## Context
@@ -24,13 +25,13 @@ execute long blocking calls directly on it:
 
 - The API route `process_audio` calls `AudioConverter.validate_file` inline, which
   runs `subprocess.run(ffprobe, timeout=30)`. One slow upload stalls every
-  concurrent request, including `/health` — the container health check
+  concurrent request, including `/health`; the container health check
   (10 s timeout, 3 retries) can then kill a healthy container.
 - The ARQ task `process_audio_job` runs ffmpeg (`subprocess.run`, up to 600 s),
   librosa/numpy quality assessment, and the synchronous Deepgram HTTP call
   directly in the async task. `max_jobs = 10` is therefore fiction: jobs
   serialize behind each other, the worker's health-check heartbeat starves, and
-  ARQ's `job_timeout` — enforced by *cancelling the task* — cannot fire, because
+  ARQ's `job_timeout` (enforced by *cancelling the task*) cannot fire, because
   a coroutine blocked inside a sync call never reaches an `await` where
   `CancelledError` can be delivered.
 
@@ -38,7 +39,7 @@ execute long blocking calls directly on it:
 the loop, but threads cannot be cancelled: with the default
 `abandon_on_cancel=False`, ARQ's timeout cancellation *waits for the thread to
 finish* (timeout still unenforced); with `abandon_on_cancel=True`, the
-coroutine returns but the thread — and its ffmpeg child — keeps running
+coroutine returns but the thread (and its ffmpeg child) keeps running
 unbounded. Timeout enforcement must therefore live **inside** each blocking
 primitive, with cancellation reduced to "stop waiting" plus a bounded
 self-termination guarantee.
@@ -57,11 +58,11 @@ state.
 
 | Call site | Work | Runs on | Timeout enforced by | Behavior when the awaiting task is cancelled |
 |---|---|---|---|---|
-| API `process_audio` | `validate_file` (ffprobe) | thread: `anyio.to_thread.run_sync(..., abandon_on_cancel=True, limiter=API_PROBE_LIMITER)` | existing 30 s `subprocess.run` timeout (kills the child) | thread abandoned; ffprobe self-terminates ≤ 30 s |
+| API `process_audio` | `validate_file` (ffprobe) | thread: `anyio.to_thread.run_sync(..., abandon_on_cancel=True, limiter=API_PROBE_LIMITER)` | 30 s `subprocess.run` timeout, plus 120 s for the measuring pass that a file with no stated duration needs (each kills its child) | thread abandoned; the children self-terminate ≤ 150 s |
 | API `process_audio` | `mkstemp`, upload streaming | thread / native async (already correct) | n/a | unchanged |
 | Worker stage: convert/extract | ffmpeg via `AudioConverter` | thread: `anyio.to_thread.run_sync(..., abandon_on_cancel=True, limiter=WORKER_STAGE_LIMITER)` | `deadline.remaining()` passed as the `subprocess.run` timeout (`subprocess.run` kills the child on expiry) | abandoned; ffmpeg killed by its own timeout ≤ remaining budget |
-| Worker stage: quality assessment | librosa/numpy over decoded audio | thread (same dispatch) | not interruptible — bounded only by input size; see §4 duration cap | abandoned; completes on local data, result discarded |
-| Worker stage: transcription | Deepgram sync SDK | thread (same dispatch) | `min(settings.deepgram_timeout_seconds, deadline.remaining())` passed to the SDK's HTTP client per request (closes design-review Finding 5 — the setting is currently never applied) | abandoned; HTTP timeout bounds the thread |
+| Worker stage: quality assessment | librosa/numpy over decoded audio | thread (same dispatch) | not interruptible; bounded only by input size; see §4 duration cap | abandoned; completes on local data, result discarded |
+| Worker stage: transcription | Deepgram sync SDK | thread (same dispatch) | `min(settings.deepgram_timeout_seconds, deadline.remaining())` passed to the SDK's HTTP client per request (closes design-review Finding 5; the setting is currently never applied) | abandoned; HTTP timeout bounds the thread |
 | Worker stage: artifact generation | string building over words/utterances | thread (same dispatch) | bounded by input size (duration cap) | abandoned; result discarded |
 | Worker orchestrator | job-store updates, unlink, progress | event loop (async), as today | n/a | cleanup runs in a shielded scope (§5) |
 
@@ -93,13 +94,14 @@ class StageDeadline:
 - `AudioConverter.extract_audio` / `convert_for_asr` gain a required
   `timeout_seconds: float` parameter (replacing the internal read of
   `settings.job_timeout_seconds`). `probe` keeps its fixed 30 s.
+  PR 94 replaced both methods with `AudioConverter.prepare`, which takes the same `timeout_seconds`.
 - `DeepgramTranscriptionClient.transcribe` gains `timeout_seconds: float`,
-  wired to the SDK's per-request HTTP timeout — not merely stored on `self`.
+  wired to the SDK's per-request HTTP timeout, not merely stored on `self`.
 - ARQ `WorkerSettings.job_timeout` becomes
   `settings.job_timeout_seconds + JOB_TIMEOUT_GRACE` with
   `JOB_TIMEOUT_GRACE = 60`. It is a **backstop only** (catches a stage that
   ignores its budget); the `StageDeadline` is the primary enforcement. A job
-  must terminate — success or `FAILED` — within budget + grace (invariant I-2).
+  must terminate (success or `FAILED`) within budget + grace (invariant I-2).
 
 ### 3. Concurrency bounds
 
@@ -129,7 +131,7 @@ worker_max_jobs × 4 × (115 MB × audio_max_duration_hours) + 300 MB baseline
 ```
 
 The current defaults are infeasible: 4 h audio → 461 MB WAV → ~1.8 GB peak per
-job, against a 512 MB limit in `docker-compose.prod.yml` — an OOM kill even at
+job, against a 512 MB limit in `docker-compose.prod.yml`: an OOM kill even at
 concurrency 1. Interim posture (until streaming per design-review Finding 6
 removes the 4× and 2× factors):
 
@@ -146,12 +148,12 @@ be dropped from the formula.
 ### 5. Cancellation and cleanup contract
 
 - **Orchestrator-only state (invariant I-4):** stage functions dispatched to
-  threads are pure with respect to shared state — they take paths/data in and
+  threads are pure with respect to shared state: they take paths/data in and
   return values; they never write the job store. Only `process_audio_job`
   (on the loop) updates the store. An abandoned thread therefore cannot race a
   status write.
 - **Shielded cleanup:** `process_audio_job` wraps the pipeline so that on any
-  exit — including `CancelledError` from ARQ timeout or worker shutdown — a
+  exit (including `CancelledError` from ARQ timeout or worker shutdown) a
   cleanup block runs inside `with anyio.CancelScope(shield=True):` and (a)
   writes the terminal store status, (b) unlinks this job's temp files
   (`os.unlink` on the loop is acceptable: < 100 ms). Cleanup must be
@@ -182,7 +184,7 @@ Implementation is complete only when all of these tests exist and pass:
 
 1. **API responsiveness (I-1):** with `AudioConverter.validate_file`
    monkeypatched to block on a `threading.Event` the test releases afterwards
-   (not a fixed `time.sleep` — see `tests/CLAUDE.md`), a concurrent
+   (not a fixed `time.sleep`; see `tests/CLAUDE.md`), a concurrent
    `GET /health` completes in < 500 ms while an upload is in flight.
 2. **Worker parallelism:** two jobs whose conversion stage is stubbed to block
    1 s in-thread finish in < 1.8 s combined (parallel), not ≥ 2 s (serial).
@@ -246,7 +248,27 @@ Implementation is complete only when all of these tests exist and pass:
 - Cancellation never corrupts state: threads are abandoned but side-effect-free
   (I-4), self-terminate within their own deadlines, and orphaned files are
   swept (I-5).
-- Throughput is honestly bounded by `worker_max_jobs` and the memory formula —
+- Throughput is honestly bounded by `worker_max_jobs` and the memory formula;
   raising it is now a sizing calculation, not a hope.
 - Cost: abandoned stages can waste up to one stage-timeout of CPU after a
   cancel; accepted as bounded and rare.
+
+## Amendment (2026-12-25)
+
+None of this ADR had been implemented when the ASR lessons review ran in December 2026. The execution model still
+stands: blocking work runs in threads, each with its own time limit. Where the text above disagrees with this section,
+this section wins.
+
+- **The memory formula in section 4 was wrong.** It assumed the quality check needs 4 times the size of the WAV file.
+  Measured, the old check needed about 20 times. A one-hour file (115 MB) added about 2.4 GB, and a two-hour file needed
+  about 5.2 GB. The 2 GiB limit would have failed even with the one-hour cap.
+- **The fix is to read in small blocks.** A prototype gave the same numbers for a two-hour file using 67 MB (a second
+  run on a one-hour file peaked at 82 MB). The
+  requirement is now under 150 MB for any length. The vendor upload also reads from disk in pieces.
+- **There is no one-hour cap.** `audio_max_duration_hours` stays at 4.0. The cap existed only to protect memory, and it
+  would have rejected the two-hour meeting that the study was built on.
+- **The formula and invariant I-3 are withdrawn.** Memory no longer grows with the length of the recording.
+  `worker_max_jobs` stays at 2 to begin with.
+- **The transcription stage will not use an SDK.** The time limit will go to our own HTTP client
+  ([ADR-005](./adr-005-asr-provider-strategy.md)). Files are FLAC, not WAV
+  ([ADR-006](./adr-006-minimal-audio-conditioning.md)).

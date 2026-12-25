@@ -15,9 +15,13 @@ SPDX-License-Identifier: CC-BY-4.0
 -->
 
 
+> **Superseded on 2026-12-25** by [PROJECT-PLAN.md](../PROJECT-PLAN.md). Kept as history; do not work from it.
+> The speaker-grouped document is replaced by
+> [ADR-009](../adr/adr-009-turn-ordered-dom-and-transcript-metadata.md).
+>
 > **Branch**: `feat/phase-2-integration`
 > **Duration**: Weeks 3-4 (~37 hours across 10 sprints)
-> **Status**: Ready to Start
+> **Status**: Superseded (was: Ready to Start)
 
 ## Phase Overview
 

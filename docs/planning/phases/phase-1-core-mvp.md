@@ -15,9 +15,14 @@ SPDX-License-Identifier: CC-BY-4.0
 -->
 
 
+> **Superseded on 2026-12-25** by [PROJECT-PLAN.md](../PROJECT-PLAN.md). Kept as history; do not work from it.
+> The Nova-2, silence-cutting and accuracy-target parts are replaced by
+> [ADR-005](../adr/adr-005-asr-provider-strategy.md), [ADR-006](../adr/adr-006-minimal-audio-conditioning.md) and
+> [ADR-008](../adr/adr-008-no-accuracy-claims-without-a-reference.md).
+>
 > **Branch**: `feat/phase-1-core-mvp`
 > **Duration**: Weeks 2-3 (~88 hours across 22 sprints)
-> **Status**: Ready to Start
+> **Status**: Superseded (was: Ready to Start)
 
 ## Phase Overview
 

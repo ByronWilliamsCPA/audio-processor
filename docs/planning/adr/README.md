@@ -26,11 +26,21 @@ ADRs document significant architectural decisions along with their context and c
 ## ADR Index
 
 | ADR | Title | Status | Date |
-|-----|-------|--------|------|
-| [ADR-001](adr-001-initial-architecture.md) | Initial Architecture — Deepgram-Centric Audio Processing | Accepted | 2025-12-04 |
-| [ADR-002](adr-002-audio-preprocessing-pipeline.md) | Audio Preprocessing Pipeline | Accepted | 2025-12-04 |
-| [ADR-003](adr-003-async-execution-model.md) | Async Execution Model — Blocking Work, Timeouts, and Cancellation | Accepted | 2026-07-02 |
-| [ADR-004](adr-004-job-lifecycle-state-machine.md) | Job Lifecycle State Machine — Transitions, Retries, Idempotency, and File Ownership | Accepted | 2026-07-02 |
+| --- | --- | --- | --- |
+| [ADR-001](adr-001-initial-architecture.md) | Initial Architecture: Deepgram-Centric Audio Processing | Superseded by 005, 009, 011 | 2025-12-04 |
+| [ADR-002](adr-002-audio-preprocessing-pipeline.md) | Audio Preprocessing Pipeline | Superseded by 006 | 2025-12-04 |
+| [ADR-003](adr-003-async-execution-model.md) | Async Execution Model | Accepted, amended 2026-12-25 | 2026-07-02 |
+| [ADR-004](adr-004-job-lifecycle-state-machine.md) | Job Lifecycle State Machine | Accepted, amended 2026-12-25 | 2026-07-02 |
+| [ADR-005](adr-005-asr-provider-strategy.md) | Speech-to-Text Provider Strategy | Accepted | 2026-12-25 |
+| [ADR-006](adr-006-minimal-audio-conditioning.md) | Minimal Audio Conditioning | Accepted | 2026-12-25 |
+| [ADR-007](adr-007-raw-responses-and-billed-calls.md) | Save Raw Vendor Responses and Limit Billed Calls | Accepted | 2026-12-25 |
+| [ADR-008](adr-008-no-accuracy-claims-without-a-reference.md) | No Accuracy Claims Without a Human-Checked Reference | Accepted | 2026-12-25 |
+| [ADR-009](adr-009-turn-ordered-dom-and-transcript-metadata.md) | Turn-Ordered Docling DOM and TranscriptMetadata.json | Accepted | 2026-12-25 |
+| [ADR-010](adr-010-human-review-aids.md) | Human Review Aids and What Is Not Ported | Accepted | 2026-12-25 |
+| [ADR-011](adr-011-arq-as-the-job-queue.md) | ARQ as the Job Queue | Accepted (retrospective) | 2026-12-25 |
+
+Superseded records keep their text as history. An accepted record can carry a dated amendment section, and the amendment
+wins where the two disagree.
 
 ## Creating ADRs
 

@@ -11,6 +11,8 @@ tags:
 > **Superseded.** This draft predates the accepted plan in [docs/planning/](planning/README.md). The name
 > "Project E" and the repository `audio-preprocessing-engine` are retired: this repository is **Prepare-Audio**
 > (`audio-processor`). Kept for history; do not treat it as current.
+>
+> The live plan is [PROJECT-PLAN.md](planning/PROJECT-PLAN.md), and its goals are replaced by the [project vision](planning/project-vision.md).
 
 ## Audio Preprocessing Engine
 
