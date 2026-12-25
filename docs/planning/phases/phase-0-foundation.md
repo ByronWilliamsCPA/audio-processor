@@ -14,9 +14,12 @@ SPDX-FileCopyrightText: 2025 Byron Williams <byron@williamshome.family>
 SPDX-License-Identifier: CC-BY-4.0
 -->
 
+> **Superseded on 2026-12-25** by [PROJECT-PLAN.md](../PROJECT-PLAN.md). Kept as history; do not work from it.
+> Parts of this phase were done. What is left is in work package WP6.
+>
 > **Branch**: `feat/phase-0-foundation`
 > **Duration**: Week 1 (~14 hours across 4 sprints)
-> **Status**: Ready to Start
+> **Status**: Superseded (was: Ready to Start)
 
 ## Phase Overview
 

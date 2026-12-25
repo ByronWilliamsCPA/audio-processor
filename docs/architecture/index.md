@@ -19,38 +19,44 @@ ADRs for this project live in two locations:
 
 | Location | Contents |
 |----------|----------|
-| [`docs/planning/adr/`](../planning/adr/) | Accepted ADRs authored during initial planning (ADR-001, ADR-002) |
-| [`docs/ADRs/`](../ADRs/) | Draft and template ADRs carried in from the project template |
+| [`docs/planning/adr/`](../planning/adr/README.md) | All accepted and superseded ADRs, with an index |
+| [`docs/ADRs/`](../ADRs/README.md) | Template carried in from the project template |
 
-### Accepted ADRs
+The [ADR index](../planning/adr/README.md) lists every record and its status. The ones that shape the system most:
 
-- [ADR-001: Initial Architecture - Deepgram-Centric Audio Processing](../planning/adr/adr-001-initial-architecture.md)
-  Selects Deepgram Nova-2 as the exclusive ASR engine with native diarization
-  and Docling DOM output for RAG pipeline integration.
+- [ADR-005](../planning/adr/adr-005-asr-provider-strategy.md): Deepgram Nova-3
+  by default, ElevenLabs Scribe v3 by choice, called over plain HTTP.
+- [ADR-006](../planning/adr/adr-006-minimal-audio-conditioning.md): one lossless
+  copy of the full recording. No silence cutting or loudness change.
+- [ADR-007](../planning/adr/adr-007-raw-responses-and-billed-calls.md): save the
+  paid response first, and never pay twice by accident.
+- [ADR-009](../planning/adr/adr-009-turn-ordered-dom-and-transcript-metadata.md):
+  the files handed to Unify.
 
-- [ADR-002: Audio Signal Conditioning and Preprocessing
-  Pipeline](../planning/adr/adr-002-audio-preprocessing-pipeline.md)
-  Defines the mandatory audio preprocessing pipeline (librosa, pydub, FFmpeg,
-  Silero VAD) that standardizes all input to 16kHz mono PCM before
-  transcription.
+ADR-001 and ADR-002 are superseded and kept as history.
 
 ## Adding a New ADR
 
-1. Copy `docs/ADRs/draft_ADR.md` (or `docs/draft_ADR.md`) as a starting point.
+1. Copy the style of a recent record, such as ADR-006.
 2. Name the file `adr-NNN-short-title.md` and place it in `docs/planning/adr/`.
-3. Set `status: Proposed` in the front matter; update to `Accepted` after review.
-4. Add a row to the table above once accepted.
+3. Add a row to the [ADR index](../planning/adr/README.md).
+4. If it replaces an older record, mark that record as superseded and keep its
+   text.
 
 ## System Context
 
-The audio processor is a pipeline service that:
+The audio processor is a pipeline service. By design it:
 
-1. Accepts raw audio files via an API endpoint or CLI.
-2. Validates and preprocesses audio to 16kHz mono PCM (ADR-002).
-3. Sends conditioned audio to Deepgram Nova-2 for transcription and
-   diarization (ADR-001).
-4. Converts the Deepgram response to Docling DOM format for downstream
-   RAG pipeline consumption.
+1. Accepts audio and video files through an API endpoint. A command line is
+   planned.
+2. Checks the file and makes one 16 kHz mono FLAC copy (ADR-006).
+3. Sends that copy to a speech-to-text vendor and saves the response (ADR-005,
+   ADR-007).
+4. Writes the transcript files and a Docling document for the rest of the
+   pipeline (ADR-009).
+
+Not all of this works yet. See the status table in
+[PROJECT-PLAN.md](../planning/PROJECT-PLAN.md).
 
 For detailed component specifications, see
 [`docs/planning/tech-spec.md`](../planning/tech-spec.md).

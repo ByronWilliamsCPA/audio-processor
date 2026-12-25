@@ -15,9 +15,12 @@ SPDX-License-Identifier: CC-BY-4.0
 -->
 
 
+> **Superseded on 2026-12-25** by [PROJECT-PLAN.md](../PROJECT-PLAN.md). Kept as history; do not work from it.
+> What is left is in work packages WP6 and WP8.
+>
 > **Branch**: `feat/phase-3-polish`
 > **Duration**: Week 4 (~30 hours across 8 sprints)
-> **Status**: Ready to Start
+> **Status**: Superseded (was: Ready to Start)
 
 ## Phase Overview
 

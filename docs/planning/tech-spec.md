@@ -11,11 +11,14 @@ component: Development-Tools
 source: "/plan command generation"
 ---
 
-> **Status**: Approved | **Version**: 1.0 | **Updated**: 2025-12-04
+> **Status**: Approved | **Version**: 1.1 | **Updated**: 2026-12-25
+> **How to read this**: This page describes the target design. Statements that later decisions replaced were corrected on
+> 2026-12-25 and point to the decision record. The status table in [PROJECT-PLAN.md](./PROJECT-PLAN.md) says what is
+> built. Work package 8 will bring the rest of this page in line with the code.
 
 ## TL;DR
 
-FastAPI-based async audio processing service using Deepgram Nova-2 API with multi-stage audio preprocessing pipeline (librosa, pydub, Silero VAD), Redis Queue for job management, FFmpeg for media handling, and Docling DOM for pipeline-compatible output. Python 3.12 with UV, Ruff, BasedPyright, and pytest.
+FastAPI-based async audio processing service that sends one lossless copy of each recording to a speech-to-text vendor (Deepgram Nova-3 by default, ElevenLabs Scribe v3 by choice), with ARQ and Redis for job management, FFmpeg for media handling, and Docling DOM for pipeline-compatible output. Python 3.12 with UV, Ruff, BasedPyright, and pytest.
 
 ## 1. Technology Stack
 
@@ -35,25 +38,20 @@ FastAPI-based async audio processing service using Deepgram Nova-2 API with mult
 
 ### External Services
 
-- **ASR Engine**: Deepgram SDK 3.x (Nova-2 model) - See [ADR-001](./adr/adr-001-initial-architecture.md)
-- **Queue**: Redis 7.x + RQ 1.x (job management)
+- **ASR Engine**: Deepgram Nova-3 or ElevenLabs Scribe v3 over plain HTTP (`httpx`), no vendor SDK - See [ADR-005](./adr/adr-005-asr-provider-strategy.md)
+- **Queue**: Redis 7.x + ARQ 0.28 (job management) - See [ADR-011](./adr/adr-011-arq-as-the-job-queue.md)
 
 ### Audio Processing Stack
 
-- **Signal Processing**:
-  - **librosa 0.10+**: Polyphase resampling, SNR calculation, spectral analysis
-  - **pydub 0.25+**: High-level audio manipulation, RMS normalization, format conversion
-  - **ffmpeg-python 0.2+**: Robust codec conversion and audio extraction
-  - **soundfile 0.12+**: Audio file I/O and validation
-- **Voice Activity Detection**:
-  - **silero-vad 4.0+**: Pre-trained VAD model (CPU-efficient, no GPU required)
-- **Quality Assessment**:
+- **Media Handling**: FFmpeg and ffprobe, called directly. One FLAC file, 16 kHz mono, covering the full timeline
+- **Quality Assessment** (numpy and soundfile, read in small blocks):
   - SNR (Signal-to-Noise Ratio) calculation
   - Silence ratio detection
   - Clipping detection
   - Composite quality scoring
+- **Not used**: silence cutting (VAD), loudness changes, librosa, pydub, ffmpeg-python
 
-See [ADR-002](./adr/adr-002-audio-preprocessing-pipeline.md) for audio preprocessing architecture.
+See [ADR-006](./adr/adr-006-minimal-audio-conditioning.md), which supersedes the preprocessing pipeline in ADR-002.
 
 ### Infrastructure
 
@@ -65,7 +63,7 @@ See [ADR-002](./adr/adr-002-audio-preprocessing-pipeline.md) for audio preproces
 
 ### Pattern
 
-**Async Queue-Based Microservice** - FastAPI frontend receives requests, RQ workers process jobs asynchronously, Redis manages state.
+**Async Queue-Based Microservice** - FastAPI frontend receives requests, ARQ workers process jobs asynchronously, Redis manages state.
 
 ### Component Diagram
 
@@ -80,23 +78,23 @@ See [ADR-002](./adr/adr-002-audio-preprocessing-pipeline.md) for audio preproces
         ▼                 ▼                ▼
 ┌─────────────────────────────────────────────────────────────┐
 │                     REDIS (State + Queue)                   │
-│  • Job Queue (RQ)    • Status Store    • Progress Tracking  │
+│  • Job Queue (ARQ)   • Status Store    • Progress Tracking  │
 └────────────────────────────┬────────────────────────────────┘
                              │
                              ▼
 ┌─────────────────────────────────────────────────────────────┐
-│                      RQ WORKER PROCESS                       │
+│                      ARQ WORKER PROCESS                     │
 │  ┌──────────────────────────────────────────────────────┐   │
 │  │              AudioProcessor Orchestrator             │   │
 │  │  ┌────────┐  ┌──────────┐  ┌────────────┐           │   │
-│  │  │Validate│─►│Condition │─►│Quality     │           │   │
+│  │  │Validate│─►│Prepare   │─►│Quality     │           │   │
 │  │  │File    │  │(FFmpeg)  │  │Assessment  │           │   │
 │  │  └────────┘  └──────────┘  └──────┬─────┘           │   │
 │  │                                    │                 │   │
 │  │                                    ▼                 │   │
 │  │  ┌────────┐  ┌──────────┐  ┌────────────┐           │   │
-│  │  │DOM     │◄─│Process   │◄─│Deepgram    │           │   │
-│  │  │Builder │  │Response  │  │API Call    │           │   │
+│  │  │Build   │◄─│Save, then│◄─│Vendor      │           │   │
+│  │  │Outputs │  │Parse     │  │API Call    │           │   │
 │  │  └────────┘  └──────────┘  └────────────┘           │   │
 │  └──────────────────────────────────────────────────────┘   │
 └─────────────────────────────────────────────────────────────┘
@@ -107,14 +105,12 @@ See [ADR-002](./adr/adr-002-audio-preprocessing-pipeline.md) for audio preproces
 | Component | Purpose | Key Functions |
 | ----------- | --------- | --------------- |
 | **FastAPI App** | HTTP API server | Request validation, job submission, status queries |
-| **AudioProcessor** | Processing orchestrator | Coordinates ADR-002 preprocessing pipeline, progress tracking, error handling |
-| **AudioConditioner** | Signal preprocessing | Resampling (16kHz), channel mixing (mono), RMS normalization (-20dBFS) |
-| **VADProcessor** | Silence removal | Silero VAD integration, speech segment detection, timeline reconstruction |
+| **Pipeline** | Processing orchestrator | Runs the stages in order, with time limits, progress tracking and error handling |
 | **QualityAssessor** | Audio analysis | SNR calculation, silence/clipping detection, quality scoring, warning generation |
-| **DeepgramClient** | ASR API integration | Transcription, diarization, summarization via API |
-| **AudioConverter** | Media manipulation | FFmpeg wrapper for extraction, conversion, long file splitting |
-| **DOMBuilder** | Output formatting | Map speakers/utterances to Docling SectionItems/TextItems |
-| **RQ Worker** | Background processing | Async job execution, retry logic, status updates |
+| **ASR providers** | Vendor API integration | One paid HTTP request per call; the response is saved before it is parsed ([ADR-007](./adr/adr-007-raw-responses-and-billed-calls.md)) |
+| **AudioConverter** | Media manipulation | FFmpeg wrapper for extraction and conversion. No splitting |
+| **DOMBuilder** | Output formatting | Speaker turns in time order as Docling groups and text items ([ADR-009](./adr/adr-009-turn-ordered-dom-and-transcript-metadata.md)) |
+| **ARQ Worker** | Background processing | Async job execution, retry only where safe, status updates |
 
 ## 3. Data Model
 
@@ -152,16 +148,16 @@ class Speaker:
     duration_ms: int
     utterance_count: int
     word_count: int
-    confidence_mean: float
+    confidence_mean: float | None
 
 # Utterance (Transcription Segment)
 class Utterance:
-    id: str
-    speaker_id: str
+    id: str                      # utt-00001, in time order
+    speaker_id: str | None       # None means unknown, never guessed
     text: str
     start_ms: int
     end_ms: int
-    confidence: float
+    confidence: float | None     # the vendor's own score
     words: list[Word]
 
 # Job (Processing State)
@@ -190,30 +186,29 @@ class Job:
 
 | Method | Path | Purpose | Auth |
 | -------- | ------ | --------- | ------ |
-| POST | /api/v1/process | Submit audio/video for processing | No |
-| GET | /api/v1/status/{job_id} | Get job status and progress | No |
-| GET | /api/v1/results/{job_id} | Get completed results | No |
-| GET | /api/v1/artifacts/{job_id}/{name} | Download specific artifact | No |
-| POST | /api/v1/cancel/{job_id} | Cancel queued/processing job | No |
+| POST | /api/v1/process | Submit audio/video for processing | API key |
+| GET | /api/v1/status/{job_id} | Get job status and progress | API key |
+| GET | /api/v1/results/{job_id} | Get completed results | API key |
+| GET | /api/v1/artifacts/{job_id}/{name} | Download specific artifact | API key |
 | GET | /health | Health check | No |
+
+The API key goes in the `X-API-Key` header and is checked when `AUTH_REQUIRED=true`. A cancel endpoint was planned here and
+does not exist.
 
 ### Request/Response Format
 
 **POST /api/v1/process** (multipart/form-data):
 
-```json
-{
-  "file": "<binary>",
-  "job_id": "audio_abc123",
-  "priority": "normal",
-  "options": {
-    "language": "en",
-    "diarize": true,
-    "summarize": true,
-    "detect_language": true
-  }
-}
-```
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `file` | required | The audio or video file |
+| `enable_diarization` | `true` | Label the speakers |
+| `enable_summarization` | `false` (target; see [ADR-005](./adr/adr-005-asr-provider-strategy.md)) | Ask the vendor for a summary |
+| `language` | `en` | Language code |
+| `keyterms` | none (target) | Names and jargon to expect. May be repeated |
+| `callback_url` | none | Where to send status updates (accepted today, used from WP7) |
+
+The server creates the job id. Priority and language detection are not supported.
 
 **Response** (202 Accepted):
 
@@ -234,7 +229,7 @@ class Job:
   "status": "completed",
   "processing": {
     "duration_seconds": 390,
-    "deepgram_cost_usd": 0.348
+    "cost_usd": 0.03
   },
   "transcription": {
     "language": "en",
@@ -252,24 +247,19 @@ class Job:
 
 ### Commands
 
-| Command | Purpose | Example |
+Today the command line offers only `hello` and `config`. The `process` and `status` commands described in version 1.0 of
+this page were never built.
+
+| Command | Purpose | State |
 | --------- | --------- | --------- |
-| `audio-processor process` | Process audio file locally | `audio-processor process meeting.mp3` |
-| `audio-processor status` | Check job status | `audio-processor status audio_abc123` |
-| `audio-processor config` | Show/set configuration | `audio-processor config --show` |
-
-### Arguments
-
-- `--output-dir`: Output directory for results (default: `./outputs`)
-- `--quality-threshold`: Minimum quality score (default: 0.5)
-- `--skip-quality-check`: Skip audio quality assessment
-- `--format`: Output format (json, txt, srt)
+| `audio-processor config` | Show configuration | Exists |
+| `audio-processor process` | Process one local file without Redis | Planned in WP7 |
 
 ## 6. Security
 
 ### Authentication
 
-**None (MVP)** - Internal service accessed via Docker network. Future: API key authentication for external access.
+**API key** in the `X-API-Key` header, required when `AUTH_REQUIRED=true`. It is off by default, for local development.
 
 ### Authorization
 
@@ -277,33 +267,43 @@ class Job:
 
 ### Data Protection
 
-- **At Rest**: Files stored temporarily in `/tmp/audio-processing` (ephemeral, cleaned after processing)
-- **In Transit**: TLS for Deepgram API calls (enforced by SDK)
+- **At Rest**: The uploaded file is deleted when its job completes or fails
+  ([ADR-004](./adr/adr-004-job-lifecycle-state-machine.md) as amended). Transcripts and raw vendor responses stay in the
+  job's folder on disk
+- **In Transit**: TLS for vendor API calls
+- **Outside Vendor**: All audio is sent to the chosen vendor. There is no local option
 - **Sensitive Data**: API keys stored in environment variables, never logged
 
 ### Input Validation
 
-- File type verification (magic bytes, not extension)
-- File size limit enforcement (2GB max)
+- File type verification (by reading the file with ffprobe, not by extension)
+- File size limit enforcement (500 MB by default)
 - Duration validation (>1 second minimum)
-- Content hash verification for integrity
 
 ## 7. Error Handling
 
 ### Strategy
 
-**Fail-fast with retry** - Validate early, fail explicitly, retry transient errors, log all failures.
+**Fail fast, retry only where it cannot cost twice** - Validate early, fail explicitly, log all failures. The retry table is in [ADR-007](./adr/adr-007-raw-responses-and-billed-calls.md).
 
 ### Error Codes
 
-| Code | Meaning | User Action |
+| Code | HTTP | Meaning |
 | ------ | --------- | ------------- |
-| `INVALID_FILE_TYPE` | Unsupported format | Use MP3, WAV, M4A, FLAC, OGG, MP4, MOV |
-| `FILE_TOO_LARGE` | Exceeds 2GB limit | Split file or compress |
-| `FILE_TOO_SHORT` | < 1 second duration | Provide longer audio |
-| `DEEPGRAM_ERROR` | API failure | Retry (automatic) or check API status |
-| `DEEPGRAM_TIMEOUT` | Request timeout | Retry with smaller file |
-| `QUALITY_TOO_LOW` | Audio quality warning | Review quality report, proceed if acceptable |
+| `INVALID_FILE_TYPE` | 400 | Not a supported audio or video file |
+| `FILE_TOO_LARGE` | 413 | Over the size limit |
+| `FILE_TOO_SHORT` | 422 | Shorter than the minimum length |
+| `QUALITY_TOO_LOW` | 422 | Silent audio, stopped before a paid call |
+| `NO_SPEECH` | 422 | The vendor found no speech |
+| `ASR_NOT_CONFIGURED` | 503 | No API key for the chosen vendor |
+| `ASR_AUTH_ERROR` | 502 | The vendor rejected our API key |
+| `ASR_ERROR` | 502 | The vendor returned an error |
+| `ASR_TIMEOUT` | 504 | The vendor did not answer in time |
+| `TRANSCRIPT_PARSE_ERROR` | 502 | The saved response could not be read. A re-run is free |
+| `OUTCOME_UNKNOWN` | 502 | A paid call was started and no answer was saved. A person decides what to do |
+| `INTERNAL_ERROR` | 500 | Unexpected failure |
+
+Callbacks to Ingest use the contract's names `DEEPGRAM_ERROR` and `DEEPGRAM_TIMEOUT` when the vendor is Deepgram.
 
 ### Logging
 
@@ -318,9 +318,9 @@ class Job:
 | -------- | -------- | ------------- |
 | **Processing Speed** | < 0.2x real-time | End-to-end timing for 1-hour test file |
 | **API Response Time** | < 200ms (submit), < 50ms (status) | 95th percentile |
-| **Throughput** | 10 concurrent jobs | Load testing with varied file sizes |
-| **Memory** | < 2GB per worker | Container resource monitoring |
-| **Cost** | < $0.50 per hour audio | Deepgram billing + compute costs |
+| **Throughput** | 2 concurrent jobs per worker to begin with | Load testing with varied file sizes |
+| **Memory** | Quality check < 150 MB for any file length; < 2GB per worker | Container resource monitoring |
+| **Cost** | < $0.50 per hour audio | Vendor billing + compute costs |
 
 ## 9. Testing Strategy
 
@@ -331,24 +331,20 @@ class Job:
 
 ### Test Types
 
-- **Unit**: Component isolation, mock external dependencies
-  - DeepgramClient (mock API responses)
-  - DOMBuilder (test mapping logic)
+- **Unit**: Component isolation, without faking interfaces we do not own
+  - Vendor clients (real client code against a fake HTTP transport, with recorded vendor responses)
+  - Output builders (test mapping logic)
   - QualityAssessor (test SNR calculations)
-  - AudioConverter (mock FFmpeg calls)
+  - AudioConverter (real FFmpeg on small generated files)
 
-- **Integration**: Real external services
-  - Deepgram API with test audio files
-  - Redis queue job lifecycle
-  - FFmpeg audio extraction from test videos
+- **Integration**: Real Redis, worker and FFmpeg, with a small local server in place of the vendor
+  - Queue and job lifecycle, including restarts and timeouts
+  - The full path from upload to finished files
 
-- **E2E**: Full user workflows
-  - Submit audio → process → retrieve results
-  - Handle long files (>4 hours, auto-split)
-  - Quality warnings on poor audio
+- **Live**: One real call per vendor, run by hand because it costs money
 
 ## Related Documents
 
+- [Project Plan](./PROJECT-PLAN.md): Status, work packages and open decisions
 - [Project Vision](./project-vision.md): Overall goals and constraints
-- [ADR-001](./adr/adr-001-initial-architecture.md): Deepgram architecture decision
-- [Development Roadmap](./roadmap.md): Implementation phases and timeline
+- [Architecture Decisions](./adr/README.md): ADR-001 to ADR-011
