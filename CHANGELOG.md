@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- fix(security): a crafted upload could make FFmpeg hand part of itself to a picture or subtitle decoder that no
+  recording needs, the SVG parser (libxml2) among them. FFmpeg and FFprobe now pass upload data only to audio and
+  video decoders. No CVE or advisory ID has been assigned
 - fix(security): uploaded playlists (HLS, ffconcat), even when named like a media file, could make FFmpeg read other
   audio or video files on the server and pass their audio on to transcription. FFmpeg and ffprobe are now limited to
   local files and a fixed list of container formats. No CVE or advisory ID has been assigned
