@@ -132,3 +132,37 @@ def test_the_link_job_fails_unless_links_were_checked(
     status = _bash(_step(job, "Check that links were checked")["run"], tmp_path, {})
 
     assert (status == 0) is passes
+
+
+def _blocked_runners() -> list[tuple[str, str, list[str]]]:
+    """List every job step that blocks network access, with what it allows."""
+    found = []
+    for path in sorted(_WORKFLOWS.glob("*.yml")):
+        document = YAML(typ="safe").load(path.read_text("utf-8"))
+        for job_id, job in document["jobs"].items():
+            for step in job.get("steps", []):
+                options = step.get("with", {})
+                if options.get("egress-policy") == "block":
+                    allowed = str(options.get("allowed-endpoints", "")).split()
+                    found.append((path.name, job_id, allowed))
+    return found
+
+
+def test_no_job_blocks_the_network_without_an_allow_list() -> None:
+    # harden-runner with an empty list left a gate job that ran every step and
+    # never reported, so the required check stayed pending.
+    empty = [(path, job) for path, job, allowed in _blocked_runners() if not allowed]
+
+    assert empty == []
+
+
+@pytest.mark.parametrize("workflow", ["ci.yml", "reuse.yml"])
+def test_a_blocked_gate_can_report_its_result(workflow: str) -> None:
+    allowed = next(
+        allowed
+        for path, job, allowed in _blocked_runners()
+        if (path, job) == (workflow, "gate")
+    )
+
+    assert "*.actions.githubusercontent.com:443" in allowed
+    assert "results-receiver.actions.githubusercontent.com:443" in allowed

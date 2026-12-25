@@ -99,8 +99,18 @@ jobs:
       - name: Harden runner
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25  # v2.22.1
         with:
+          # The runner reports its result to *.actions.githubusercontent.com.
+          # With no allow list, harden-runner's DNS proxy does not know that
+          # domain, and the same setup in reuse.yml left a job that finished
+          # every step without ever completing.
+          # #ASSUME: external resources: that is why it hung; not proven.
+          # #VERIFY: this job reports a result on the PR and in the merge queue.
           egress-policy: block
-          allowed-endpoints: ''
+          allowed-endpoints: >
+            api.github.com:443
+            github.com:443
+            results-receiver.actions.githubusercontent.com:443
+            *.actions.githubusercontent.com:443
       - name: Aggregate CI result
         run: |
           if [ "${{ needs.ci.result }}" != "success" ]; then
