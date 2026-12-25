@@ -890,6 +890,28 @@ words. Fix the false match first, or the job starts failing.
 
 ---
 
+### FIPS checker matches cipher names inside other words
+
+- **Priority**: Low
+- **Category**: Tooling
+- **Discovered**: 2026-12-25
+
+**Issue**: `scripts/check_fips_compatibility.py` tests whether a cipher name such as `des` occurs anywhere in a function
+name, so the standard library's `SequenceMatcher.get_opcodes` is reported as a non-FIPS cipher.
+
+**Context**: The FIPS bot comment on a pull request reported that it introduced incompatible code. No cipher is involved.
+The workflow also cannot fail, because it reads the exit status of `tee`.
+
+**Suggested Fix**: Match names on word boundaries, add `arc4` and `des3` to the list, test both, and read
+`PIPESTATUS[0]` in the workflow once the false match is gone.
+
+**Affected Files**:
+
+- `{{cookiecutter.project_slug}}/scripts/check_fips_compatibility.py`
+- `{{cookiecutter.project_slug}}/.github/workflows/fips-compatibility.yml`
+
+---
+
 ## Submitting Feedback
 
 Once you've collected feedback, you can:

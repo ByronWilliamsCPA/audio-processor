@@ -78,7 +78,7 @@ when" is true on `main`.
 | [WP3](#wp3-audio-preparation) | One correct audio file, low memory use | Done (PR 94): a four hour file peaks at about 134 MB |
 | [WP4](#wp4-transcript-outputs) | Readable and usable transcript files | Done |
 | [WP5](#wp5-job-reliability-and-storage) | Jobs that finish, fail clearly and are billed once | Done |
-| [WP6](#wp6-deployable-image-compose-and-end-to-end-test) | An image and stack that start, and a test that proves it | Not finished |
+| [WP6](#wp6-deployable-image-compose-and-end-to-end-test) | An image and stack that start, and a test that proves it | Done |
 | [WP7](#wp7-pipeline-connection-command-line-and-cross-check) | Pipeline ids, callbacks, command line, cross-check | Not finished |
 | [WP8](#wp8-documentation-truth-pass) | Guides that match the code | Not finished |
 
