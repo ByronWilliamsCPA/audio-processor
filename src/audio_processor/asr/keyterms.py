@@ -21,6 +21,9 @@ MAX_KEYTERM_CHARS: Final = 50
 MAX_KEYTERM_WORDS: Final = 5
 # Deepgram rejects a request whose terms exceed this many tokens in total.
 MAX_KEYTERM_TOKENS: Final = 500
+# Far more than a list within the limits needs, and little enough to split at
+# once.
+MAX_KEYTERM_INPUT_CHARS: Final = 20_000
 # ElevenLabs rejects these characters.
 FORBIDDEN_CHARACTERS: Final = "<>{}[]\\"
 
@@ -51,6 +54,15 @@ def parse_keyterms(value: str | Iterable[str] | None) -> tuple[str, ...]:
     if value is None:
         return ()
     items = [value] if isinstance(value, str) else list(value)
+    # #CRITICAL: timing: the API parses on its event loop, and an upload form
+    # can carry hundreds of megabytes of key terms. Measure before splitting.
+    # #VERIFY: tests/unit/test_asr_keyterms.py times a very large form.
+    if sum(len(item) for item in items) > MAX_KEYTERM_INPUT_CHARS:
+        msg = (
+            "The key terms are too long: at most "
+            f"{MAX_KEYTERM_INPUT_CHARS} characters in all"
+        )
+        raise ValidationError(msg, field="keyterms")
 
     terms: dict[str, str] = {}
     for item in items:

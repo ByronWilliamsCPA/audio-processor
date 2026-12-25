@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 
@@ -97,3 +98,18 @@ def test_the_token_limit_is_five_hundred():
     assert len(parse_keyterms(at_limit)) == 100
     with pytest.raises(ValidationError, match="about 501 tokens"):
         parse_keyterms([*at_limit[:-1], f"{at_limit[-1]}d"])
+
+
+def test_far_too_much_text_is_refused_before_it_is_split():
+    """The API parses on its event loop, and a form can carry megabytes."""
+    fields = ["a," * 250_000] * 200
+    started = time.perf_counter()
+
+    with pytest.raises(ValidationError, match="too long"):
+        parse_keyterms(fields)
+
+    assert time.perf_counter() - started < 1
+
+
+def test_a_list_with_many_repeats_is_still_accepted():
+    assert parse_keyterms(["SAIF, Oakhurst,"] * 500) == ("SAIF", "Oakhurst")
