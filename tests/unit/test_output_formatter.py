@@ -90,9 +90,10 @@ def test_every_named_artifact_is_returned():
 
 
 def test_the_same_job_renders_the_same_bytes():
-    assert render_artifacts(meeting(), make_context()) == render_artifacts(
-        meeting(), make_context()
-    )
+    first = render_artifacts(meeting(), make_context())
+    second = render_artifacts(meeting(), make_context())
+
+    assert second == first
 
 
 def test_content_types_cannot_be_changed_by_a_caller():
