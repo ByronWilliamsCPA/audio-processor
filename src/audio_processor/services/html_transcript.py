@@ -123,9 +123,9 @@ Second engine:
 """
 )
 
-_TEMPLATE = Environment(autoescape=True, undefined=StrictUndefined).from_string(
-    _TEMPLATE_TEXT
-)
+_TEMPLATE = Environment(
+    autoescape=True, undefined=StrictUndefined, keep_trailing_newline=True
+).from_string(_TEMPLATE_TEXT)
 
 # ElevenLabs reports ISO 639-3 codes; HTML wants the two-letter form.
 _TWO_LETTER: Final = {

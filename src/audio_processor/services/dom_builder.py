@@ -25,7 +25,6 @@ from docling_core.types.doc import (
     GroupLabel,  # pyright: ignore[reportPrivateImportUsage]
     TrackSource,  # pyright: ignore[reportPrivateImportUsage]
 )
-from pydantic import ValidationError as PydanticValidationError
 
 from audio_processor.core.models import UtteranceKind
 from audio_processor.services.turns import (
@@ -51,9 +50,8 @@ _MIN_CUE_SECONDS: Final = 0.001
 def _origin(context: ArtifactContext) -> DocumentOrigin | None:
     """Describe the uploaded file, when its hash is known.
 
-    Docling accepts a fixed list of MIME types. ``audio/webm`` and
-    ``video/x-matroska`` are not on it, so those are recorded as a generic
-    binary.
+    The MIME type is guessed from the file name. Docling accepts every type
+    the guess can return.
 
     Args:
         context (ArtifactContext): Job facts.
@@ -68,12 +66,7 @@ def _origin(context: ArtifactContext) -> DocumentOrigin | None:
     # Docling keeps 64 bits of a hash. The full digest is in
     # TranscriptMetadata.json.
     digest = int(context.source_sha256, 16) & _HASH_MASK
-    try:
-        return DocumentOrigin(filename=name, mimetype=guessed, binary_hash=digest)
-    except PydanticValidationError:
-        return DocumentOrigin(
-            filename=name, mimetype=_FALLBACK_MIME, binary_hash=digest
-        )
+    return DocumentOrigin(filename=name, mimetype=guessed, binary_hash=digest)
 
 
 def _add_summary(document: DoclingDocument, summary: str) -> None:

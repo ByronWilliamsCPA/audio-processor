@@ -363,9 +363,10 @@ def _vtt(cues: Sequence[Cue], provenance: str) -> str:
     blocks = ["WEBVTT", f"NOTE\n{DRAFT_NOTICE}\n{note}"]
     for number, cue in enumerate([_notice_cue(cues), *cues], 1):
         # #CRITICAL: security: a player parses cue text as markup, so vendor
-        # words are escaped; this also removes any "-->".
-        # #VERIFY: tests parse the file and compare the cue text.
-        text = "\n".join(html.escape(line, quote=False) for line in cue.lines)
+        # words are escaped. "-->" is replaced first, because docling's WebVTT
+        # parser rejects it even when it is escaped.
+        # #VERIFY: tests parse the file with docling and compare the cue text.
+        text = "\n".join(html.escape(line, quote=False) for line in _cue_lines(cue))
         if cue.speaker:
             text = f"<v {html.escape(cue.speaker, quote=False)}>{text}</v>"
         timing = f"{_clock_ms(cue.start, '.')} --> {_clock_ms(cue.end, '.')}"
