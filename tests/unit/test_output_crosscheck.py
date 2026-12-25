@@ -190,3 +190,32 @@ def test_neither_transcript_is_changed():
     compare_transcripts(primary, second)
 
     assert (primary.model_dump(), second.model_dump()) == before
+
+
+@pytest.mark.parametrize(
+    ("primary", "secondary"),
+    [
+        ("a change of -5 points", "a change of 5 points"),
+        ("a change of \u22125 points", "a change of 5 points"),
+        ("the line reads -$200 today", "the line reads $200 today"),
+    ],
+)
+def test_a_lost_minus_sign_is_a_difference(primary, secondary):
+    check = compare_transcripts(transcript(primary), transcript(secondary))
+
+    assert check.differences
+
+
+@pytest.mark.parametrize(
+    ("primary", "secondary"),
+    [
+        ("a change of -5 points", "a change of minus five points"),
+        ("the 2023-2024 plan", "the 2023 2024 plan"),
+        ("item A-1 is next", "item A 1 is next"),
+        ("chapter -- 5 begins", "chapter 5 begins"),
+    ],
+)
+def test_a_hyphen_is_not_read_as_a_minus_sign(primary, secondary):
+    check = compare_transcripts(transcript(primary), transcript(secondary))
+
+    assert check.differences == ()

@@ -164,6 +164,9 @@ _PIECE: Final = re.compile(
     "|".join(
         (
             r"\$|%",
+            # A minus sign: it starts a word and a number follows. A hyphen
+            # inside a word or a range does neither.
+            r"(?<![^\s(\[])[-\u2212](?=\$?\d)",
             r"\d+(?:,\d{3})*(?:\.\d+)?(?:(?:st|nd|rd|th|bn|k|m|b|s)(?![^\W\d_]))?",
             r"[^\W\d_]+(?:['\u2019][^\W\d_]+)*",
         )
@@ -370,7 +373,9 @@ def _parts(text: str, index: int, *, english: bool) -> list[_Part]:
     for match in _PIECE.finditer(lowered.replace("&", " and ")):
         piece = match.group(0)
         lead = not parts
-        if piece == "$":
+        if piece in {"-", "\u2212"}:
+            parts.append(_Part("minus", index, index, "word", lead=lead))
+        elif piece == "$":
             parts.append(_Part("$", index, index, "marker", lead=lead))
         elif piece == "%":
             parts.append(_Part("percent", index, index, "word", lead=lead))
