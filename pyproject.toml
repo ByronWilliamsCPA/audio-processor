@@ -93,6 +93,10 @@ dev = [
     "pytest-asyncio>=0.21.0",
     "pytest-xdist>=3.3.0",
     "hypothesis>=6.82.0",
+    # Runs docling's own chunkers over the DOM in tests. The chunker package
+    # imports huggingface_hub even when only the openai extra is installed.
+    "docling-core[chunking-openai]>=2.70.0",
+    "huggingface-hub>=0.23.0",
 
     # Code Quality (always included)
     "ruff>=0.9.0",
@@ -159,8 +163,12 @@ audio = [
     # Shared job state (the worker itself is in the jobs extra)
     "redis[hiredis]>=5.0.0",
 
-    # Output format for RAG pipeline integration
-    "docling-core>=2.3.0",
+    # Output format for RAG pipeline integration. 2.70.0 is the oldest release that
+    # reads the DOM schema we write (1.10.0) and has TrackSource.
+    "docling-core>=2.70.0",
+
+    # HTML transcript template
+    "jinja2>=3.1.6",
 ]
 
 
