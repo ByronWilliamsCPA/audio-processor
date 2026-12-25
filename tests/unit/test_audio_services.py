@@ -67,6 +67,7 @@ class TestAudioConverterInit:
         assert converter.temp_dir == custom_temp
 
 
+@pytest.mark.usefixtures("listed_decoders")
 class TestAudioConverterProbe:
     """Tests for AudioConverter.probe method."""
 
@@ -292,6 +293,7 @@ class TestAudioConverterProbe:
         assert info.duration_seconds == 30.0
 
 
+@pytest.mark.usefixtures("listed_decoders")
 class TestAudioConverterValidation:
     """Tests for AudioConverter.validate_file method."""
 
