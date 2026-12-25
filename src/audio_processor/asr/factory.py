@@ -53,47 +53,50 @@ def create_provider(
     """
     chosen = (name or settings.asr_provider).strip().lower()
     if chosen == "deepgram":
+        secret, variable = settings.deepgram_api_key, "DEEPGRAM_API_KEY"
+    elif chosen == "elevenlabs":
+        secret, variable = settings.elevenlabs_api_key, "ELEVENLABS_API_KEY"
+    else:
+        msg = f"Unknown speech-to-text provider; use one of {', '.join(PROVIDER_NAMES)}"
+        raise ValidationError(msg, field="provider", value=name)
+
+    key = secret.get_secret_value().strip() if secret else ""
+    problem = _key_problem(key, vendor=chosen, variable=variable)
+    if problem:
+        raise TranscriptionError(
+            problem, service_name=chosen, error_code=ErrorCode.ASR_NOT_CONFIGURED
+        )
+    if chosen == "deepgram":
         return DeepgramProvider(
-            _usable_key(settings.deepgram_api_key, chosen, "DEEPGRAM_API_KEY"),
+            SecretStr(key),
             model=settings.deepgram_model,
             base_url=settings.deepgram_base_url,
             mip_opt_out=settings.deepgram_mip_opt_out,
             timeout_seconds=settings.asr_timeout_seconds,
             client=client,
         )
-    if chosen == "elevenlabs":
-        return ElevenLabsProvider(
-            _usable_key(settings.elevenlabs_api_key, chosen, "ELEVENLABS_API_KEY"),
-            model=settings.elevenlabs_model,
-            base_url=settings.elevenlabs_base_url,
-            timeout_seconds=settings.asr_timeout_seconds,
-            client=client,
-        )
-    msg = f"Unknown speech-to-text provider; use one of {', '.join(PROVIDER_NAMES)}"
-    raise ValidationError(msg, field="provider", value=name)
+    return ElevenLabsProvider(
+        SecretStr(key),
+        model=settings.elevenlabs_model,
+        base_url=settings.elevenlabs_base_url,
+        timeout_seconds=settings.asr_timeout_seconds,
+        client=client,
+    )
 
 
-def _usable_key(secret: SecretStr | None, vendor: str, variable: str) -> SecretStr:
-    """Check that a key can be sent at all.
+def _key_problem(key: str, *, vendor: str, variable: str) -> str | None:
+    """Say why a key cannot be used.
 
     Args:
-        secret (SecretStr | None): Configured key.
+        key (str): Configured key without surrounding whitespace.
         vendor (str): Vendor name.
         variable (str): Environment variable that should hold it.
 
     Returns:
-        SecretStr: The key without surrounding whitespace.
-
-    Raises:
-        TranscriptionError: With ``ASR_NOT_CONFIGURED``.
+        str | None: Message without the key, or None if it can be sent.
     """
-    value = secret.get_secret_value().strip() if secret else ""
-    if not value or _PLACEHOLDER.fullmatch(value):
-        msg = f"No {vendor} API key is configured; set {variable}"
-    elif not (value.isascii() and value.isprintable()) or " " in value:
-        msg = f"{variable} holds spaces or characters that no API key contains"
-    else:
-        return SecretStr(value)
-    raise TranscriptionError(
-        msg, service_name=vendor, error_code=ErrorCode.ASR_NOT_CONFIGURED
-    )
+    if not key or _PLACEHOLDER.fullmatch(key):
+        return f"No {vendor} API key is configured; set {variable}"
+    if not (key.isascii() and key.isprintable()) or " " in key:
+        return f"{variable} holds spaces or characters that no API key contains"
+    return None

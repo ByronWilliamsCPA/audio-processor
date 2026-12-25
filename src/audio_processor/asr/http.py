@@ -88,6 +88,18 @@ class ASRRequestError(TranscriptionError):
 
 
 @dataclass(frozen=True, slots=True)
+class _Failure:
+    """How a request failed, as the fields of an ``ASRRequestError``."""
+
+    message: str
+    error_code: ErrorCode = ErrorCode.ASR_ERROR
+    status_code: int | None = None
+    transient: bool = False
+    may_have_billed: bool = True
+    retry_after_seconds: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class VendorResponse:
     """A successful (2xx) vendor response.
 
@@ -241,7 +253,8 @@ def send_once(
         write=WRITE_TIMEOUT_SECONDS,
         pool=POOL_TIMEOUT_SECONDS,
     )
-    answer: httpx.Response | ASRRequestError
+    answer: httpx.Response | None = None
+    failure: _Failure | None = None
     started = time.monotonic()
     try:
         with opened as http:
@@ -257,33 +270,39 @@ def send_once(
                 follow_redirects=False,
             )
     except (httpx.HTTPError, httpx.InvalidURL, OSError) as exc:
-        answer = _transport_failure(exc, vendor=vendor, label=label)
-
-    if isinstance(answer, ASRRequestError):
-        logger.warning(
-            "asr_request_failed",
-            provider=vendor,
-            error=answer.message,
-            may_have_billed=answer.may_have_billed,
-        )
-        raise answer
-
+        failure = _transport_failure(exc, label=label)
     elapsed = time.monotonic() - started
-    if not answer.is_success:
-        raise _status_failure(
-            answer.status_code,
-            answer.headers,
-            answer.content,
+
+    if answer is not None and answer.is_success:
+        return VendorResponse(
+            body=answer.content,
+            headers=dict(answer.headers),
+            received_at=datetime.now(UTC),
+            elapsed_seconds=elapsed,
+        )
+    if answer is not None:
+        failure = _status_failure(
+            answer,
             vendor=vendor,
             label=label,
             api_key=api_key,
             retry_statuses=retry_statuses,
         )
-    return VendorResponse(
-        body=answer.content,
-        headers=dict(answer.headers),
-        received_at=datetime.now(UTC),
-        elapsed_seconds=elapsed,
+    failure = failure or _Failure(f"The request to {label} got no response")
+    logger.warning(
+        "asr_request_failed",
+        provider=vendor,
+        error=failure.message,
+        may_have_billed=failure.may_have_billed and not failure.transient,
+    )
+    raise ASRRequestError(
+        failure.message,
+        vendor=vendor,
+        error_code=failure.error_code,
+        status_code=failure.status_code,
+        transient=failure.transient,
+        may_have_billed=failure.may_have_billed,
+        retry_after_seconds=failure.retry_after_seconds,
     )
 
 
@@ -311,28 +330,23 @@ def parse_retry_after(value: str | None, *, now: datetime) -> float | None:
     return max(0.0, (when - now).total_seconds())
 
 
-def _transport_failure(exc: Exception, *, vendor: str, label: str) -> ASRRequestError:
+def _transport_failure(exc: Exception, *, label: str) -> _Failure:
     """Sort a failure that left no HTTP status.
 
     Args:
         exc (Exception): What httpx raised.
-        vendor (str): Vendor name.
         label (str): Vendor name as written in messages.
 
     Returns:
-        ASRRequestError: Error without any reference to ``exc``.
+        _Failure: Description without any reference to ``exc``.
     """
     kind = type(exc).__name__
+    timed_out = isinstance(exc, httpx.TimeoutException)
     # Raised before a connection exists, so the vendor received nothing.
     if isinstance(exc, httpx.ConnectError | httpx.ConnectTimeout):
-        return ASRRequestError(
+        return _Failure(
             f"Could not connect to {label} ({kind})",
-            vendor=vendor,
-            error_code=(
-                ErrorCode.ASR_TIMEOUT
-                if isinstance(exc, httpx.TimeoutException)
-                else ErrorCode.ASR_ERROR
-            ),
+            error_code=ErrorCode.ASR_TIMEOUT if timed_out else ErrorCode.ASR_ERROR,
             transient=True,
         )
     never_sent = (
@@ -342,48 +356,42 @@ def _transport_failure(exc: Exception, *, vendor: str, label: str) -> ASRRequest
         httpx.InvalidURL,
     )
     if isinstance(exc, never_sent):
-        return ASRRequestError(
+        return _Failure(
             f"The request to {label} could not be sent ({kind})",
-            vendor=vendor,
             may_have_billed=False,
         )
     # #CRITICAL: payment: from here on the upload may have reached the vendor,
     # which may finish and bill it after we stop listening.
     # #VERIFY: none of these is marked transient.
-    timed_out = isinstance(exc, httpx.TimeoutException)
     outcome = "timed out" if timed_out else "failed"
-    return ASRRequestError(
+    return _Failure(
         f"The request to {label} {outcome} after it may have been received ({kind})",
-        vendor=vendor,
         error_code=ErrorCode.ASR_TIMEOUT if timed_out else ErrorCode.ASR_ERROR,
     )
 
 
 def _status_failure(
-    status: int,
-    headers: Mapping[str, str],
-    body: bytes,
+    response: httpx.Response,
     *,
     vendor: str,
     label: str,
     api_key: SecretStr,
     retry_statuses: frozenset[int],
-) -> ASRRequestError:
+) -> _Failure:
     """Sort a non-2xx response.
 
     Args:
-        status (int): HTTP status.
-        headers (Mapping[str, str]): Response headers.
-        body (bytes): Response body.
+        response (httpx.Response): The vendor's answer.
         vendor (str): Vendor name.
         label (str): Vendor name as written in messages.
         api_key (SecretStr): Removed from any text that is logged or returned.
         retry_statuses (frozenset[int]): Statuses this vendor never bills for.
 
     Returns:
-        ASRRequestError: Error naming the status and the vendor's short code.
+        _Failure: Names the status and the vendor's short code.
     """
-    code, detail = _describe_error_body(body)
+    status = response.status_code
+    code, detail = _describe_error_body(response.content)
     code = redact(code, api_key)
     logger.warning(
         "asr_request_rejected",
@@ -399,16 +407,16 @@ def _status_failure(
     else:
         error_code = ErrorCode.ASR_ERROR
     suffix = f" ({code})" if code else ""
-    return ASRRequestError(
+    return _Failure(
         f"{label} returned HTTP {status}{suffix}",
-        vendor=vendor,
         error_code=error_code,
         status_code=status,
         transient=status in retry_statuses,
         # A 3xx or 4xx is a refusal. A 5xx can follow finished work.
         may_have_billed=status >= 500,
         retry_after_seconds=parse_retry_after(
-            headers.get("retry-after"), now=datetime.now(UTC)
+            cast("str | None", response.headers.get("retry-after")),
+            now=datetime.now(UTC),
         ),
     )
 

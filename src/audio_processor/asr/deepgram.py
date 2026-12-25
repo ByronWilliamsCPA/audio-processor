@@ -18,6 +18,7 @@ from audio_processor.asr.http import (
 )
 from audio_processor.asr.utterances import (
     SpokenWord,
+    TranscriptParseError,
     WordClock,
     as_list,
     as_mapping,
@@ -25,7 +26,6 @@ from audio_processor.asr.utterances import (
     clip_unit,
     finite_float,
     load_payload,
-    parse_failure,
 )
 from audio_processor.core.models import Word, speaker_id
 from audio_processor.utils.logging import get_logger
@@ -184,7 +184,7 @@ class DeepgramProvider:
             TranscriptionResult: Duration is 0.0 if the response has none.
 
         Raises:
-            TranscriptionError: If the response is not a transcript.
+            TranscriptParseError: If the response is not a transcript.
         """
         payload = load_payload(raw.body, vendor=PROVIDER)
         results = as_mapping(payload.get("results")) or {}
@@ -193,11 +193,13 @@ class DeepgramProvider:
         alternatives = as_list(channel.get("alternatives")) or []
         alternative = as_mapping(alternatives[0]) if alternatives else None
         if alternative is None:
-            raise parse_failure(PROVIDER, "no results.channels[0].alternatives[0]")
+            raise TranscriptParseError(
+                PROVIDER, "no results.channels[0].alternatives[0]"
+            )
         transcript = alternative.get("transcript")
         entries = as_list(alternative.get("words"))
         if not isinstance(transcript, str) or entries is None:
-            raise parse_failure(PROVIDER, "no transcript text or word list")
+            raise TranscriptParseError(PROVIDER, "no transcript text or word list")
 
         metadata = as_mapping(payload.get("metadata")) or {}
         duration = max(finite_float(metadata.get("duration")) or 0.0, 0.0)
@@ -289,7 +291,7 @@ def _read_word(entry: object, clock: WordClock, *, diarize: bool) -> SpokenWord 
         SpokenWord | None: None for a blank word.
 
     Raises:
-        TranscriptionError: If the item holds no text.
+        TranscriptParseError: If the item holds no text.
     """
     fields = as_mapping(entry) or {}
     punctuated = fields.get("punctuated_word")
@@ -297,7 +299,7 @@ def _read_word(entry: object, clock: WordClock, *, diarize: bool) -> SpokenWord 
     if not isinstance(text, str):
         text = punctuated
     if not isinstance(text, str):
-        raise parse_failure(PROVIDER, "a word has no text")
+        raise TranscriptParseError(PROVIDER, "a word has no text")
     if not text.strip():
         return None
     number = fields.get("speaker")

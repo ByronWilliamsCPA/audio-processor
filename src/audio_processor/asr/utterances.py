@@ -78,6 +78,22 @@ class AudioEvent:
     end: float
 
 
+class TranscriptParseError(TranscriptionError):
+    """A vendor response that is not a transcript we can read.
+
+    Args:
+        vendor (str): Vendor name.
+        reason (str): What is wrong, without quoting the response.
+    """
+
+    def __init__(self, vendor: str, reason: str) -> None:
+        super().__init__(
+            f"Could not read the {vendor} response: {reason}",
+            service_name=vendor,
+            error_code=ErrorCode.TRANSCRIPT_PARSE_ERROR,
+        )
+
+
 class WordClock:
     """Turn vendor timestamps into usable ones without dropping any word.
 
@@ -119,22 +135,6 @@ class WordClock:
         return first, last
 
 
-def parse_failure(vendor: str, reason: str) -> TranscriptionError:
-    """Build the error for a response that cannot be read.
-
-    Args:
-        vendor (str): Vendor name.
-        reason (str): What is wrong, without quoting the response.
-
-    Returns:
-        TranscriptionError: With code ``TRANSCRIPT_PARSE_ERROR``.
-    """
-    msg = f"Could not read the {vendor} response: {reason}"
-    return TranscriptionError(
-        msg, service_name=vendor, error_code=ErrorCode.TRANSCRIPT_PARSE_ERROR
-    )
-
-
 def load_payload(body: bytes, *, vendor: str) -> dict[str, object]:
     """Decode a response body that must be a JSON object.
 
@@ -146,15 +146,15 @@ def load_payload(body: bytes, *, vendor: str) -> dict[str, object]:
         dict[str, object]: The decoded object.
 
     Raises:
-        TranscriptionError: If the body is not a JSON object.
+        TranscriptParseError: If the body is not a JSON object.
     """
     try:
         payload = cast("object", json.loads(body))
     except (ValueError, RecursionError):
-        raise parse_failure(vendor, "the body is not JSON") from None
+        raise TranscriptParseError(vendor, "the body is not JSON") from None
     mapping = as_mapping(payload)
     if mapping is None:
-        raise parse_failure(vendor, "the body is not a JSON object")
+        raise TranscriptParseError(vendor, "the body is not a JSON object")
     return mapping
 
 
@@ -357,7 +357,8 @@ def assemble_result(
         TranscriptionResult: Cost and processing time are filled in later.
     """
     utterances = build_utterances(words, events)
-    if not words and transcript.strip():
+    # With events but no words, the text only names the sounds.
+    if not words and not events and transcript.strip():
         # Keep the text rather than lose it: one block, no speaker, no words.
         logger.warning("asr_transcript_without_words", provider=provider)
         utterances = (

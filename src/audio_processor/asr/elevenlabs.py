@@ -21,13 +21,13 @@ from audio_processor.asr.http import (
 from audio_processor.asr.utterances import (
     AudioEvent,
     SpokenWord,
+    TranscriptParseError,
     WordClock,
     as_list,
     as_mapping,
     assemble_result,
     finite_float,
     load_payload,
-    parse_failure,
 )
 from audio_processor.core.models import Word, speaker_id
 from audio_processor.utils.logging import get_logger
@@ -201,13 +201,13 @@ class ElevenLabsProvider:
             TranscriptionResult: Duration is 0.0 if the response has none.
 
         Raises:
-            TranscriptionError: If the response is not a transcript.
+            TranscriptParseError: If the response is not a transcript.
         """
         payload = load_payload(raw.body, vendor=PROVIDER)
         transcript = payload.get("text")
         items = as_list(payload.get("words"))
         if not isinstance(transcript, str) or items is None:
-            raise parse_failure(PROVIDER, "no transcript text or word list")
+            raise TranscriptParseError(PROVIDER, "no transcript text or word list")
 
         entries = [as_mapping(item) or {} for item in items]
         # Spacing items say where spaces go; without any, assume one per word.
@@ -224,7 +224,7 @@ class ElevenLabsProvider:
                 continue
             text = entry.get("text")
             if not isinstance(text, str):
-                raise parse_failure(PROVIDER, "a word has no text")
+                raise TranscriptParseError(PROVIDER, "a word has no text")
             if not text.strip():
                 spaced = True
                 continue

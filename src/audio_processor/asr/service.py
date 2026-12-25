@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Final
 from audio_processor.asr.base import TranscriptionOutcome
 from audio_processor.asr.http import ASRRequestError
 from audio_processor.asr.raw_store import DamagedResponseError, request_fingerprint
-from audio_processor.asr.utterances import parse_failure
+from audio_processor.asr.utterances import TranscriptParseError
 from audio_processor.core.exceptions import ErrorCode, TranscriptionError
 from audio_processor.core.models import UtteranceKind
 from audio_processor.utils.logging import get_logger
@@ -275,7 +275,8 @@ def _finish(
         TranscriptionOutcome: Finished transcript.
 
     Raises:
-        TranscriptionError: With ``TRANSCRIPT_PARSE_ERROR`` or ``NO_SPEECH``.
+        TranscriptParseError: If the parser fails on the response.
+        TranscriptionError: With ``NO_SPEECH`` for an empty transcript.
     """
     try:
         result = provider.parse(raw, request)
@@ -289,7 +290,7 @@ def _finish(
         ValueError,
     ) as exc:
         # The message of a validation error quotes the transcript; drop it.
-        raise parse_failure(raw.provider, type(exc).__name__) from None
+        raise TranscriptParseError(raw.provider, type(exc).__name__) from None
 
     if not any(
         utterance.kind is UtteranceKind.SPEECH and utterance.text.strip()
