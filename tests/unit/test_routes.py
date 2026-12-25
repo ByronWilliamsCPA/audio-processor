@@ -6,6 +6,8 @@ the output files and the request handling are real.
 
 from __future__ import annotations
 
+import asyncio
+import threading
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -13,6 +15,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from unittest.mock import create_autospec
 
+import anyio.to_thread
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -490,3 +494,38 @@ class TestGetArtifactRoute:
             response.headers["content-disposition"] == f'attachment; filename="{name}"'
         )
         assert response.text == content
+
+
+@pytest.mark.asyncio
+async def test_health_answers_while_an_upload_is_probed(
+    converter: NonCallableMagicMock,
+) -> None:
+    started, release = threading.Event(), threading.Event()
+    probed = converter.validate_file.return_value
+
+    def slow_probe(path: Path) -> AudioInfo:
+        _ = path
+        started.set()
+        # Gives up by itself, so a probe on the event loop fails the test
+        # instead of hanging it.
+        _ = release.wait(timeout=3)
+        return probed
+
+    converter.validate_file.side_effect = slow_probe
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as http:
+        upload = asyncio.create_task(
+            http.post(
+                "/api/v1/process",
+                files={"file": ("test.wav", b"RIFF0000WAVE", "audio/wav")},
+            )
+        )
+        assert await anyio.to_thread.run_sync(started.wait, 5)
+        health = await http.get("/health")
+        still_probing = not upload.done()
+        release.set()
+        assert (await upload).status_code == 202
+
+    assert health.status_code == 200
+    assert still_probing

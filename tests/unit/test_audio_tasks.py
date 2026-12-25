@@ -14,6 +14,7 @@ import stat
 import threading
 import uuid
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from unittest.mock import create_autospec
@@ -27,13 +28,15 @@ import soundfile as sf
 from arq.worker import Retry
 from pydantic import SecretStr
 
+from audio_processor.asr.base import ASRRequest
 from audio_processor.core.config import settings
-from audio_processor.core.exceptions import ValidationError
+from audio_processor.core.exceptions import TranscriptionError, ValidationError
 from audio_processor.core.job_files import upload_path, work_dir
 from audio_processor.core.job_store import InMemoryJobStore
 from audio_processor.core.models import AudioJobInput, PreparedAudio
 from audio_processor.jobs import pipeline
 from audio_processor.jobs.audio_tasks import process_audio_job
+from audio_processor.jobs.deadline import StageDeadline
 from audio_processor.services.audio_converter import AudioConverter
 from tests.fake_vendor import FIXTURES, KEY, FakeVendor
 
@@ -394,6 +397,47 @@ async def test_a_vendor_that_does_not_answer_times_the_job_out(
     assert record["status"] == "failed"
     assert record["error_code"] == "ASR_TIMEOUT"
     assert job.left_over() == []
+
+
+async def test_a_retry_the_budget_cannot_reach_is_not_waited_for(
+    job: Job,
+    converter: Converter,
+    vendor: FakeVendor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "job_timeout_seconds", 20)
+    vendor.statuses = [429]
+    vendor.error_headers = {"Retry-After": "30"}
+    await job.submit()
+
+    with anyio.fail_after(10):
+        await job.run()
+
+    assert (await job.record())["status"] == "failed"
+    assert len(vendor.requests) == 1
+
+
+async def test_the_wait_for_the_vendor_ends_with_the_job_budget(
+    converter: Converter, vendor: FakeVendor, tmp_path: Path
+) -> None:
+    # The configured wait is 900 seconds, so only the budget can end this one.
+    assert settings.asr_timeout_seconds > 60
+    vendor.release.clear()
+    audio = converter.prepare(tmp_path / "in.wav", tmp_path / "prepared.flac")
+    call = partial(
+        pipeline.transcribe,
+        audio,
+        ASRRequest(),
+        None,
+        tmp_path / "raw",
+        deadline=StageDeadline(1),
+        stop=threading.Event(),
+    )
+
+    with anyio.fail_after(10), pytest.raises(TranscriptionError):
+        _ = await anyio.to_thread.run_sync(call, abandon_on_cancel=True)
+
+    audio.path.unlink()
 
 
 async def test_a_stage_over_time_fails_and_its_thread_leaves_no_file(
