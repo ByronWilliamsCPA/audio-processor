@@ -1,153 +1,110 @@
-"""Background job processing with ARQ (async Redis queue).
+"""ARQ worker configuration.
 
-ARQ is an async-native task queue built on Redis, perfect for FastAPI applications.
-It's simpler and more lightweight than Celery, with excellent async/await support.
+Start a worker with::
 
-Features:
-- Async/await native
-- Job retries with exponential backoff
-- Job result storage
-- Worker pooling
+    arq audio_processor.jobs.worker.WorkerSettings
 
-Setup:
-    1. Install ARQ:
-       uv sync --extra jobs
-
-    2. Start Redis:
-       docker-compose up -d redis
-
-    3. Configure in .env:
-       REDIS_URL=redis://localhost:6379/0
-
-    4. Run worker:
-       arq audio_processor.jobs.worker.WorkerSettings
+Stopping it (SIGTERM) stops new jobs and lets running ones finish for up to
+``job_timeout_seconds``. The process manager's stop period must be at least as
+long, or a job is killed during its vendor call and ends as OUTCOME_UNKNOWN.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, ClassVar
+import logging
+import math
+from pathlib import Path
+from typing import TYPE_CHECKING, ClassVar, cast
 
+import anyio
 from arq.connections import RedisSettings
 
 from audio_processor.core.config import settings
+from audio_processor.core.job_files import sweep_orphans
+from audio_processor.core.job_store import RedisJobStore
 from audio_processor.jobs.audio_tasks import process_audio_job
-from audio_processor.utils.logging import get_logger
+from audio_processor.jobs.deadline import JOB_TIMEOUT_GRACE_SECONDS
+from audio_processor.jobs.queue import deserialize_job, enqueue_task, serialize_job
+from audio_processor.utils.logging import get_logger, setup_logging
 
 if TYPE_CHECKING:
-    from arq.connections import ArqRedis
-
-    # ARQ context contains the redis connection, job_id, etc.
-    JobContext = dict[str, object]
+    from redis.asyncio import Redis
 
 logger = get_logger(__name__)
 
-
-# =============================================================================
-# Startup and Shutdown Hooks
-# =============================================================================
+__all__ = ["WorkerSettings", "enqueue_task", "shutdown", "startup"]
 
 
-async def startup(ctx: JobContext) -> None:  # noqa: ARG001
-    """Worker startup hook.
-
-    Runs once when the worker starts.
-    Use for initializing connections, caches, etc.
+async def startup(ctx: dict[str, object]) -> None:
+    """Prepare a worker process before it takes jobs.
 
     Args:
-        ctx (JobContext): ARQ context (required by ARQ but unused in this function)
+        ctx (dict[str, object]): Context shared with every job.
     """
-    logger.info("arq_worker_starting")
+    setup_logging(
+        level=settings.log_level,
+        json_logs=settings.json_logs,
+        include_timestamp=settings.include_timestamp,
+    )
+    # The arq command adds its own handler; the root handler is enough.
+    logging.getLogger("arq").handlers.clear()
 
-    # Example: Initialize database connection or load configuration
+    store = RedisJobStore(cast("Redis", ctx["redis"]))
+    ctx["job_store"] = store
+    ctx["stage_limiter"] = anyio.CapacityLimiter(settings.worker_max_jobs)
+    # A crash leaves files behind; no job will delete them.
+    _ = await sweep_orphans(
+        Path(settings.audio_temp_dir),
+        store,
+        older_than_seconds=settings.job_timeout_seconds + JOB_TIMEOUT_GRACE_SECONDS,
+    )
+    logger.info("worker_starting", max_jobs=settings.worker_max_jobs)
 
 
-async def shutdown(ctx: JobContext) -> None:  # noqa: ARG001
-    """Worker shutdown hook.
-
-    Runs once when the worker shuts down gracefully.
-    Use for closing connections, cleaning up resources.
+async def shutdown(ctx: dict[str, object]) -> None:  # noqa: ARG001 - arq's signature
+    """Note that a worker process is stopping.
 
     Args:
-        ctx (JobContext): ARQ context (required by ARQ but unused in this function)
+        ctx (dict[str, object]): Context shared with every job.
     """
-    logger.info("arq_worker_shutting_down")
-
-    # Example: Close database connection if needed
-
-
-# =============================================================================
-# Worker Configuration
-# =============================================================================
+    logger.info("worker_stopping")
 
 
 class WorkerSettings:
-    """ARQ worker configuration.
+    """Configuration the ``arq`` command reads.
 
-    This class configures the ARQ worker process.
+    Attributes:
+        functions: Jobs the worker runs.
+        redis_settings: Where the queue is.
+        max_jobs: Jobs run at the same time.
+        job_timeout: When arq cancels a job. Longer than the job's own budget,
+            so the job records its failure first.
+        job_completion_wait: How long running jobs get after SIGTERM, so a
+            paid call is not thrown away.
+        keep_result: How long arq keeps a job's result.
+        max_tries: Most times one job is run.
+        retry_jobs: Whether an interrupted job is run again.
+        job_serializer: How jobs are encoded.
+        job_deserializer: How jobs are decoded.
+        on_startup: Run before the first job.
+        on_shutdown: Run after the last.
+        health_check_interval: Seconds between health records.
     """
 
-    # Task functions to register
-    # ARQ worker expects a list of callable functions - type varies
-    functions: ClassVar[list[object]] = [  # pyright: ignore[reportUnknownVariableType]
-        process_audio_job,
-    ]
-
-    # Redis connection - use settings
+    functions: ClassVar[list[object]] = [process_audio_job]
     redis_settings = RedisSettings.from_dsn(settings.redis_url)
-
-    # Worker configuration
-    max_jobs = 10  # Maximum concurrent jobs
-    job_timeout = settings.job_timeout_seconds  # Job timeout from settings
-    keep_result = settings.job_result_ttl_seconds  # Result TTL from settings
-
-    # Retry configuration
-    max_tries = settings.job_max_retries  # Max retries from settings
-    retry_jobs = True  # Enable automatic retries
-
-    # Lifecycle hooks
+    max_jobs = settings.worker_max_jobs
+    job_timeout = settings.job_timeout_seconds + JOB_TIMEOUT_GRACE_SECONDS
+    # #CRITICAL: payment: without this, arq cancels running jobs at SIGTERM,
+    # in the middle of calls that are already billed.
+    # #VERIFY: tests/integration/test_worker_process.py stops a worker during a
+    # vendor call and counts one request.
+    job_completion_wait = math.ceil(settings.job_timeout_seconds)
+    keep_result = settings.job_result_ttl_seconds
+    max_tries = settings.job_max_retries
+    retry_jobs = True
+    job_serializer = serialize_job
+    job_deserializer = deserialize_job
     on_startup = startup
     on_shutdown = shutdown
-
-    # Health check
-    health_check_interval = 60  # Check worker health every 60 seconds
-
-
-# =============================================================================
-# Enqueue Tasks from FastAPI
-# =============================================================================
-
-
-async def enqueue_task(
-    redis: ArqRedis,
-    task_name: str,
-    *args: Any,  # ARQ's enqueue_job has complex signature - Any needed for **kwargs spread  # pyright: ignore[reportExplicitAny, reportAny]
-    **kwargs: Any,  # pyright: ignore[reportExplicitAny, reportAny]
-) -> str:
-    """Enqueue a background task.
-
-    Args:
-        redis (ArqRedis): ARQ Redis connection
-        task_name (str): Name of the task function
-        *args (Any): Task arguments
-        **kwargs (Any): Task keyword arguments
-
-    Returns:
-        str: Job ID string.
-
-    Raises:
-        RuntimeError: If task enqueueing fails.
-
-    Example:
-        >>> from arq import create_pool
-        >>> redis = await create_pool(RedisSettings())
-        >>> job_id = await enqueue_task(
-        ...     redis, "example_background_task", "user_123", {"action": "export"}
-        ... )
-    """
-    # ARQ's enqueue_job accepts variadic args - type checking limitation
-    job = await redis.enqueue_job(task_name, *args, **kwargs)  # pyright: ignore[reportAny]
-    if job is None:
-        msg = f"Failed to enqueue task: {task_name}"
-        raise RuntimeError(msg)
-    logger.info("task_enqueued", task=task_name, job_id=job.job_id)
-    return job.job_id
+    health_check_interval = 60
