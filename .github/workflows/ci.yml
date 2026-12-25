@@ -38,6 +38,10 @@ jobs:
       test-directory: 'tests'
       run-integration-tests: true
       run-security-tests: true
+      # A vulnerable dependency (pip-audit) or a high Bandit finding fails CI.
+      # This is the shared workflow's default, stated so that a change of the
+      # default cannot turn it off here.
+      fail-on-security-findings: true
       fail-on-llm-tags: false
       no-build: false  # project uses hatchling build backend; uv must build the editable install
 
@@ -73,7 +77,8 @@ jobs:
           python-version: '3.12'
       - name: Run tests that need FFmpeg and Redis
         env:
-          # Fail, instead of skipping, if a program the tests need is missing.
+          # A skipped test fails this job, whatever the reason: a missing
+          # FFmpeg or Redis must not pass as success (tests/skip_guard.py).
           REQUIRE_SERVICES: '1'
         run: |
           uv sync --frozen --all-extras
@@ -86,6 +91,7 @@ jobs:
   # which requires this inline job.
   gate:
     name: CI Gate
+    permissions: {}
     runs-on: ubuntu-latest
     needs: [ci, media]
     if: always()
@@ -94,8 +100,15 @@ jobs:
       - name: Harden runner
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25  # v2.22.1
         with:
-          egress-policy: block
-          allowed-endpoints: ''
+          # Audit, not block. This job only reads the results of other jobs, so a
+          # block protects nothing, and it can cut the runner off from GitHub:
+          # the results service answers on several addresses, and a connection
+          # to one the firewall did not resolve is dropped. The job then passes
+          # every step and is cancelled without reporting.
+          # #ASSUME: security: the job runs no code from the repository and its
+          # token has no permissions.
+          # #VERIFY: tests/unit/test_ci_gates.py keeps it that way.
+          egress-policy: audit
       - name: Aggregate CI result
         run: |
           if [ "${{ needs.ci.result }}" != "success" ]; then

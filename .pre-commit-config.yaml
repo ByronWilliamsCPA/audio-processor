@@ -27,7 +27,9 @@ repos:
         stages: [pre-commit]
       - id: check-yaml
         stages: [pre-commit]
-        exclude: mkdocs.yml  # Exclude mkdocs.yml due to !ENV custom tags
+        # Custom tags: !ENV in mkdocs.yml, !override and !reset in the
+        # production compose file. yamllint still checks both.
+        exclude: mkdocs.yml|^docker-compose\.prod\.yml$
       - id: check-json
         stages: [pre-commit]
       - id: check-toml

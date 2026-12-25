@@ -28,11 +28,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - fix(security): job records, logs, error bodies and startup errors no longer hold API keys, vendor error bodies or
   server paths, and a non-ASCII API key header returns 401 instead of 500
 - fix(security): with authentication off, an arbitrary `X-API-Key` header no longer resets the rate limit
+- fix(security): resolve CVE-2026-12064 and CVE-2026-8458 (`curl`) by no longer installing curl in the container image
+- fix(security): the production compose stack requires a Redis password, publishes no Redis port and requires API keys;
+  the development stack publishes its ports on loopback only. No CVE or advisory ID has been assigned
+- fix(security): defer 44 base-image advisories that have no fixed package in Debian 13, including CRITICAL
+  CVE-2026-6653 (libxml2), CVE-2026-115490 and CVE-2026-116375 (Mbed TLS). Each has a reason in `.trivyignore` and
+  `docs/known-vulnerabilities.md` with a reassess-by of 2027-02-23; 41 stale suppressions are removed
 
 ### Changed
 
 - Audio is prepared as 16 kHz mono FLAC that keeps the source timeline
-- ci: the `Check REUSE Compliance` gate job allows the runner's own domain, after it stopped reporting results
+- ci: the four required gate jobs hold no token permissions, and none blocks network access any more. In block mode
+  a gate job could drop the runner's own connection to GitHub, pass every step and never report. An earlier change
+  to the `Check REUSE Compliance` allow list did not cure this
 - Only AAC, ASF/WMA, AVI, FLAC, Matroska/WebM, MOV/MP4/M4A, MP3, Ogg/Opus and WAV input is accepted
 - Silent recordings fail the job and are never sent to the transcription vendor
 - Silence and clipping are measured differently: silence is judged against typical loud frames rather than the single
@@ -54,6 +62,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   7 seconds
 - Worker concurrency is set by `WORKER_MAX_JOBS` (default 2), and the worker waits for running jobs when it is stopped
 - `docling-core` must be 2.70.0 or newer; `jinja2` is a new dependency of the `audio` extra
+- `docker-compose.prod.yml` is complete on its own, needs `REDIS_PASSWORD`, `API_KEYS` and Docker Compose 2.24.4 or
+  later, runs one API and one worker by default with a 2 GiB worker memory limit, and lets running jobs finish on stop
+- The container image no longer contains curl, libavcodec-extra, the Mesa GPU drivers, LLVM, the util-linux programs or
+  any setuid file
+- ci: an integration test that is skipped, or kept from running, fails the test job
+- ci: "Dependency & Standards Validation" fails when a job it summarizes fails or `uv.lock` is out of date, and
+  "Security Gate Validation" no longer accepts a skipped scan
+- ci: the placeholder fuzzing setup is replaced by an Atheris harness for the vendor response parsers and output files,
+  and the weekly mutation job runs mutmut on those modules with a minimum score of 80%
 
 ### Fixed
 
@@ -75,9 +92,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when speaker labels are off or a speaker is unknown
 - Text in WebVTT is escaped, vendor text cannot break subtitle timing, and a vendor value that is out of range or
   unreadable no longer fails the job
+- The container image installs the `audio` and `jobs` extras, so the API and the worker can start
+- Both compose stacks process uploaded jobs, and `.env.example` and the compose files match the settings
+- A vendor response holding a number too large for a float, an enormous speaker label or a language that is not a
+  language code no longer fails the job
 
 ### Removed
 
+- The unused `DEEPGRAM_DIARIZE`, `DEEPGRAM_SMART_FORMAT`, `DEEPGRAM_SUMMARIZE` and `SENTRY_*` variables in the compose
+  files and `.env.example`
 - build(deps): remove librosa and the packages only it needed, including numba, scipy and scikit-learn
 - refactor: remove the VAD processor, audio conditioner and Redis cache helpers, which nothing called, together with the
   `ml` and `caching` extras and the `silero-vad`, `pydub`, `ffmpeg-python`, `scipy` and `rq` dependencies. The
@@ -91,6 +114,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not silently re-enable a job that cannot succeed.
 
 ### Added
+- `scripts/compose_e2e.py`, which finishes jobs through both compose stacks against a fake vendor, and a test that keeps
+  `.env.example`, the compose files, the Dockerfile and the settings in step
 - A vendor-neutral speech-to-text layer for Deepgram Nova-3 and ElevenLabs Scribe over plain HTTP. Each vendor
   response is saved before it is read and reused on a rerun; only errors that should not have been billed are retried,
   and a call that started and saved nothing fails with `OUTCOME_UNKNOWN` instead of being sent again

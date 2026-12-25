@@ -27,6 +27,7 @@ from audio_processor.asr.utterances import (
     as_mapping,
     assemble_result,
     finite_float,
+    language_code,
     load_payload,
 )
 from audio_processor.core.models import Word, speaker_id
@@ -57,7 +58,8 @@ RETRY_STATUSES: Final[frozenset[int]] = frozenset({429})
 _PRICE_PER_HOUR: Final = Decimal("0.20")
 _KEYTERM_PRICE_PER_HOUR: Final = Decimal("0.05")
 
-_SPEAKER: Final = re.compile(r"speaker_([0-9]+)")
+# Longer numbers are not speaker labels, and int() refuses thousands of digits.
+_SPEAKER: Final = re.compile(r"speaker_([0-9]{1,6})")
 
 
 def _code_table(pairs: str) -> dict[str, str]:
@@ -270,8 +272,8 @@ class ElevenLabsProvider:
 
         language = request.language
         if not _language_code(language):
-            detected = payload.get("language_code")
-            if isinstance(detected, str) and detected:
+            detected = language_code(payload.get("language_code"))
+            if detected:
                 language = _TWO_LETTER_CODES.get(detected, detected)
         return assemble_result(
             transcript=transcript,

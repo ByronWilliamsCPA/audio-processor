@@ -1,8 +1,9 @@
 # PR Validation for Audio Processor
-# Comprehensive pull request validation using org-level workflow plus additional checks.
 #
-# This workflow calls the org-level PR validation workflow and adds supplementary
-# checks for dead code detection and documentation links.
+# "Dependency & Standards Validation" is a required check. It passes only when
+# uv.lock matches pyproject.toml, vulture could check the code, and the link
+# check checked links. It does not scan for vulnerabilities: ci.yml runs
+# pip-audit and security-analysis.yml runs OSV-Scanner.
 name: PR Validation
 
 on:
@@ -55,20 +56,31 @@ jobs:
           cache-dependency-glob: "uv.lock"
           cache-local-path: ".uv-cache"
 
-      - name: Install dependencies
-        run: uv sync --all-extras
+      # --locked fails when uv.lock no longer matches pyproject.toml. The other
+      # jobs install with --frozen, which does not compare the two, so a changed
+      # dependency could otherwise be tested and audited against the old lock.
+      - name: Install dependencies (fails if uv.lock is out of date)
+        run: uv sync --all-extras --locked
 
+      # Findings are advisory. A vulture that cannot run is not: it exits 3 for
+      # dead code and 1 or 2 when it could not do the check.
       - name: Run vulture
         run: |
-          echo "## Dead Code Report" >> $GITHUB_STEP_SUMMARY
-          uv run vulture src/ --min-confidence 90 | tee vulture-report.txt || true
+          echo "## Dead Code Report" >> "$GITHUB_STEP_SUMMARY"
+          status=0
+          uv run --locked vulture src/ --min-confidence 90 > vulture-report.txt || status=$?
+          cat vulture-report.txt
+          if [ "$status" -ne 0 ] && [ "$status" -ne 3 ]; then
+            echo "::error::vulture could not check the code (exit $status)"
+            exit "$status"
+          fi
           if [ -s vulture-report.txt ]; then
-            echo '```' >> $GITHUB_STEP_SUMMARY
-            cat vulture-report.txt >> $GITHUB_STEP_SUMMARY
-            echo '```' >> $GITHUB_STEP_SUMMARY
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            cat vulture-report.txt >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
             echo "::warning::Potential dead code detected. Review vulture report."
           else
-            echo "✅ No dead code detected with 90% confidence." >> $GITHUB_STEP_SUMMARY
+            echo "✅ No dead code detected with 90% confidence." >> "$GITHUB_STEP_SUMMARY"
           fi
 
   # Documentation Link Check
@@ -92,23 +104,33 @@ jobs:
             --verbose
             --no-progress
             --accept 200,204,206,301,302,403,429
-            --exclude-mail
             --exclude '^https://github.com/.*/(issues|pulls|compare)/.*$'
             --exclude '^https://linear.app/.*$'
             './docs/**/*.md'
             './README.md'
             './CONTRIBUTING.md'
-          fail: false
+          fail: false  # broken links are advisory
           jobSummary: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # With fail: false the action also succeeds when lychee cannot start, for
+      # example on an option a newer lychee no longer knows. That happened with
+      # --exclude-mail, and no link was checked. Require a report that counts
+      # at least one link.
+      - name: Check that links were checked
+        run: |
+          if ! grep -Eq 'Total +\| +[1-9]' lychee/out.md; then
+            echo "::error::lychee checked no links; see the log of the step above"
+            exit 1
+          fi
 
   # ==========================================================================
   # Validation Summary
   # ==========================================================================
   validation-summary:
     name: Dependency & Standards Validation
+    permissions: {}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     needs: [dead-code, link-check]
@@ -117,25 +139,31 @@ jobs:
       - name: Harden runner
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25  # v2.22.1
         with:
-          egress-policy: block
-          allowed-endpoints: >
-            api.github.com:443
-            github.com:443
+          # Audit, not block. This job only reads the results of other jobs, so a
+          # block protects nothing, and it can cut the runner off from GitHub:
+          # the results service answers on several addresses, and a connection
+          # to one the firewall did not resolve is dropped. The job then passes
+          # every step and is cancelled without reporting.
+          # #ASSUME: security: the job runs no code from the repository and its
+          # token has no permissions.
+          # #VERIFY: tests/unit/test_ci_gates.py keeps it that way.
+          egress-policy: audit
+      # #CRITICAL: security: "Dependency & Standards Validation" is a required
+      # check. It must fail whenever a job it summarizes did not succeed,
+      # including one that was cancelled or skipped.
+      # #VERIFY: tests/unit/test_ci_gates.py runs this script.
       - name: Check validation results
+        env:
+          DEAD_CODE_RESULT: ${{ needs.dead-code.result }}
+          LINK_CHECK_RESULT: ${{ needs.link-check.result }}
         run: |
-          echo "## PR Validation Summary" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-
-          if [ "${{ needs.dead-code.result }}" == "success" ]; then
-            echo "✅ Dead Code Check: Passed" >> $GITHUB_STEP_SUMMARY
-          else
-            echo "⚠️ Dead Code Check: ${{ needs.dead-code.result }}" >> $GITHUB_STEP_SUMMARY
+          {
+            echo "## PR Validation Summary"
+            echo ""
+            echo "- Lockfile and dead code: $DEAD_CODE_RESULT"
+            echo "- Documentation links: $LINK_CHECK_RESULT"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$DEAD_CODE_RESULT" != "success" ] || [ "$LINK_CHECK_RESULT" != "success" ]; then
+            echo "::error::Validation failed: dead code $DEAD_CODE_RESULT, links $LINK_CHECK_RESULT"
+            exit 1
           fi
-
-          if [ "${{ needs.link-check.result }}" == "success" ]; then
-            echo "✅ Link Check: Passed" >> $GITHUB_STEP_SUMMARY
-          else
-            echo "⚠️ Link Check: ${{ needs.link-check.result }}" >> $GITHUB_STEP_SUMMARY
-          fi
-          echo ""
-          echo "✅ All validation checks passed!" >> $GITHUB_STEP_SUMMARY

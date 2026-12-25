@@ -1,55 +1,188 @@
-# Production overrides for docker-compose.yml
-# Usage: docker-compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+# Production stack: API, ARQ worker and a password-protected Redis.
+#
+#   export DEEPGRAM_API_KEY=...             # and/or ELEVENLABS_API_KEY
+#   export REDIS_PASSWORD=$(openssl rand -hex 32)
+#   export API_KEYS=$(openssl rand -hex 32) # what clients send as X-API-Key
+#   docker compose -f docker-compose.prod.yml up -d --build --wait
+#
+# The values can live in .env instead. This file is complete on its own. The
+# !override and !reset tags also keep it safe when it is layered over
+# docker-compose.yml, as older instructions did: no source mounts and no
+# published Redis port come with it.
+#
+# The API is served as plain HTTP. Put a TLS-terminating proxy in front of it.
+# Needs Docker Compose 2.24.4 or later (for !override).
 
-version: '3.9'
+name: audio-processor-prod
+
+# The same list of settings as docker-compose.yml, with production values.
+x-service-environment: &service-environment
+  # General
+  ENVIRONMENT: production
+  LOG_LEVEL: ${LOG_LEVEL:-WARNING}
+  JSON_LOGS: ${JSON_LOGS:-true}
+  INCLUDE_TIMESTAMP:
+  # Speech-to-text
+  ASR_PROVIDER:
+  ASR_LANGUAGE:
+  ASR_KEYTERMS:
+  ASR_TIMEOUT_SECONDS:
+  ASR_MAX_ATTEMPTS:
+  DEEPGRAM_API_KEY:
+  DEEPGRAM_BASE_URL:
+  DEEPGRAM_MODEL:
+  DEEPGRAM_MIP_OPT_OUT:
+  ELEVENLABS_API_KEY:
+  ELEVENLABS_BASE_URL:
+  ELEVENLABS_MODEL:
+  # Files. Both directories are volumes that the API and the worker share.
+  ARTIFACT_DIR: /app/artifacts
+  AUDIO_TEMP_DIR: /app/temp
+  REVIEW_BUDGET_MINUTES:
+  # Audio limits and quality
+  AUDIO_MAX_FILE_SIZE_MB:
+  AUDIO_MAX_DURATION_HOURS:
+  AUDIO_TARGET_SAMPLE_RATE:
+  AUDIO_TARGET_CHANNELS:
+  QUALITY_SNR_EXCELLENT_DB:
+  QUALITY_SNR_GOOD_DB:
+  QUALITY_SNR_FAIR_DB:
+  QUALITY_MAX_SILENCE_RATIO:
+  QUALITY_MAX_CLIPPING_RATIO:
+  # Queue and jobs
+  # #CRITICAL: security: the password is part of the URL, so it must not hold
+  # characters that change how a URL is read.
+  # #VERIFY: the redis service refuses to start with such a password.
+  REDIS_URL: "redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD, for example openssl rand -hex 32}@redis:6379/0"
+  JOB_STORE_BACKEND: redis
+  ENQUEUE_ENABLED: "true"
+  JOB_MAX_RETRIES:
+  JOB_TIMEOUT_SECONDS:
+  JOB_RESULT_TTL_SECONDS:
+  WORKER_MAX_JOBS:
+  # API security: always on here
+  AUTH_REQUIRED: "true"
+  API_KEYS: "${API_KEYS:?set API_KEYS to the comma-separated keys your clients send}"
+  RATE_LIMIT_ENABLED:
+  RATE_LIMIT_REQUESTS:
+  RATE_LIMIT_WINDOW_SECONDS:
+
+x-app: &app
+  image: audio_processor:${VERSION:-latest}
+  build:
+    context: .
+    target: runtime
+    args:
+      BUILD_ENV: production
+  environment: *service-environment
+  depends_on:
+    redis:
+      condition: service_healthy
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
 
 services:
   app:
-    # Production image (pre-built)
-    # image: ghcr.io/ByronWilliamsCPA/audio_processor:${VERSION:-latest}
-
-    # Don't mount source code in production
-    volumes: []
-
-    environment:
-      ENVIRONMENT: production
-      JSON_LOGS: "true"
-      LOG_LEVEL: ${LOG_LEVEL:-WARNING}
-
-    # Production replicas (for load balancing)
+    <<: *app
+    command:
+      - uvicorn
+      - audio_processor.api:app
+      - --host=0.0.0.0
+      - --port=8000
+    ports: !override
+      - "${APP_BIND_ADDRESS:-0.0.0.0}:${APP_PORT:-8000}:8000"
+    volumes: !override
+      - audio-temp:/app/temp
+      - artifacts:/app/artifacts
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=5)"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+      start_interval: 3s
     deploy:
-      replicas: ${REPLICAS:-2}
+      # One API: it owns the published port and counts its own rate limits.
+      replicas: 1
       resources:
         limits:
-          cpus: '1.0'
+          cpus: "1.0"
           memory: 512M
         reservations:
-          cpus: '0.5'
+          cpus: "0.5"
           memory: 256M
-      restart_policy:
-        condition: on-failure
-        delay: 5s
-        max_attempts: 3
-        window: 120s
-      update_config:
-        parallelism: 1
-        delay: 10s
-        failure_action: rollback
-        order: start-first
 
-# =============================================================================
-# Production Usage
-# =============================================================================
-# 1. Set environment variables in .env file or export them:
-#    export DB_PASSWORD=secure-production-password
-#    export SENTRY_DSN=your-sentry-dsn
-#    export VERSION=v1.0.0
-#
-# 2. Start services:
-#    docker-compose -f docker-compose.yml -f docker-compose.prod.yml up -d
-#
-# 3. Scale application:
-#    docker-compose -f docker-compose.yml -f docker-compose.prod.yml up -d --scale app=3
-#
-# 4. Monitor:
-#    docker-compose -f docker-compose.yml -f docker-compose.prod.yml logs -f
+  worker:
+    <<: *app
+    command: ["arq", "audio_processor.jobs.worker.WorkerSettings"]
+    volumes: !override
+      - audio-temp:/app/temp
+      - artifacts:/app/artifacts
+    # SIGTERM lets running jobs finish, so that a paid vendor call is not thrown
+    # away. The wait must outlast the job time budget.
+    stop_grace_period: ${JOB_TIMEOUT_SECONDS:-1800}s1m
+    healthcheck:
+      # The key ARQ refreshes while a worker runs; with several workers it shows
+      # that at least one does.
+      test:
+        - CMD
+        - python
+        - -c
+        - "import os, sys, redis; r = redis.Redis.from_url(os.environ['REDIS_URL'], socket_timeout=5); sys.exit(not r.exists('arq:queue:health-check'))"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+      start_interval: 3s
+    deploy:
+      replicas: ${WORKER_REPLICAS:-1}
+      resources:
+        limits:
+          # ADR-003 section 4.
+          memory: 2G
+
+  redis:
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    # The configuration goes in on standard input, so the password is not in the
+    # process list.
+    command:
+      - sh
+      - -c
+      - |
+        case "$$REDIS_PASSWORD" in
+          *[!A-Za-z0-9._~-]*) echo "REDIS_PASSWORD may only hold A-Z a-z 0-9 . _ ~ -" >&2; exit 1 ;;
+        esac
+        exec docker-entrypoint.sh redis-server - <<EOF
+        requirepass $$REDIS_PASSWORD
+        appendonly yes
+        EOF
+    environment:
+      REDIS_PASSWORD: "${REDIS_PASSWORD:?set REDIS_PASSWORD, for example openssl rand -hex 32}"
+      # redis-cli, and so the healthcheck, authenticates with this.
+      REDISCLI_AUTH: "${REDIS_PASSWORD:?set REDIS_PASSWORD}"
+    volumes:
+      - redis-data:/data
+    # No published port: only the services of this stack can reach Redis.
+    ports: !reset []
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+      start_interval: 2s
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  redis-data:
+  audio-temp:
+  artifacts:

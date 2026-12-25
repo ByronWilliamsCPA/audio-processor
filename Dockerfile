@@ -1,112 +1,114 @@
-# Multi-stage Dockerfile for Audio Processor
-# Optimized for production with audio processing capabilities
+# One image for both processes of Audio Processor.
+#
+#   API:    the default command (uvicorn on port 8000)
+#   Worker: arq audio_processor.jobs.worker.WorkerSettings
+#
+# The image holds FFmpeg and the service's Python dependencies. Speech-to-text
+# runs at the vendor, so there are no machine-learning or GPU packages.
 
 # =============================================================================
-# Stage 1: Builder - Install dependencies
+# Stage 1: build the virtual environment
 # =============================================================================
-FROM python:3.12-slim@sha256:090ba77e2958f6af52a5341f788b50b032dd4ca28377d2893dcf1ecbdfdfe203 AS builder
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS builder
 
-# Set working directory
 WORKDIR /app
 
-# Install system dependencies for building Python packages
-# Including audio libraries needed to compile librosa, soundfile, etc.
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    curl \
-    git \
-    # Audio processing build dependencies
-    libsndfile1-dev \
-    libffi-dev \
-    && rm -rf /var/lib/apt/lists/*
-
-# Install UV for fast dependency management
 COPY --from=ghcr.io/astral-sh/uv:0.11.16@sha256:440fd6477af86a2f1b38080c539f1672cd22acb1b1a47e321dba5158ab08864d /uv /usr/local/bin/uv
 
-# Copy dependency files
-COPY pyproject.toml uv.lock ./
+# Use the image's own Python; never download another one.
+ENV UV_PYTHON_DOWNLOADS=never
 
-# Install dependencies to a virtual environment
-# This creates .venv/ which we'll copy to the final stage
-RUN uv sync --frozen --no-dev --no-install-project
+# The extras are what the API and the worker import at run time: "audio" is the
+# web framework and the processing pipeline, "jobs" is the ARQ queue.
+# Every dependency has a wheel, so no compiler or -dev package is needed.
+COPY pyproject.toml uv.lock README.md ./
+RUN uv sync --frozen --no-dev --extra audio --extra jobs --no-install-project
 
-# Copy application code
-COPY . .
-
-# Install the project itself
-RUN uv sync --frozen --no-dev
+COPY src ./src
+# #EDGE: security: COPY keeps the file modes of the build host. With a umask of
+# 027 or 077 there, the service user could not read the code. The runtime stage
+# therefore takes the code from here, after the modes are set.
+# #VERIFY: tests/unit/test_deployment_config.py.
+RUN chmod -R u=rwX,go=rX src \
+    && uv sync --frozen --no-dev --extra audio --extra jobs
 
 # =============================================================================
-# Stage 2: Runtime - Production image with audio processing capabilities
+# Stage 2: runtime
 # =============================================================================
-FROM python:3.12-slim@sha256:090ba77e2958f6af52a5341f788b50b032dd4ca28377d2893dcf1ecbdfdfe203 AS runtime
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS runtime
 
-# =============================================================================
-# Build Arguments
-# =============================================================================
 ARG BUILD_ENV=production
 ENV ENVIRONMENT=${BUILD_ENV}
 
-# Metadata labels (OCI standard)
 LABEL org.opencontainers.image.title="Audio Processor"
-LABEL org.opencontainers.image.description="Audio file conversion and processing for RAG content pipelines"
+LABEL org.opencontainers.image.description="Audio transcription API and worker for RAG content pipelines"
 LABEL org.opencontainers.image.version="0.1.0"
 LABEL org.opencontainers.image.authors="Byron Williams <byron@williamshome.family>"
 LABEL org.opencontainers.image.url="https://github.com/ByronWilliamsCPA/audio-processor"
 LABEL org.opencontainers.image.source="https://github.com/ByronWilliamsCPA/audio-processor"
 LABEL org.opencontainers.image.licenses="MIT"
 
-# Install runtime dependencies for audio processing
-# NOTE: Upgrade libpng16-16t64 to fix CVE-2025-64720, CVE-2025-65018, CVE-2025-66293
-# libglib2.0-0t64 CVE-2025-13601 remains unfixed in Debian (see .trivyignore)
-RUN apt-get update && apt-get upgrade -y \
+# FFmpeg is the only package the service adds. TLS roots come with the base
+# image, soundfile ships its own libsndfile, and Python does the healthcheck,
+# so curl, libsndfile1 and libavcodec-extra are not installed.
+#
+# Then three things are taken out again:
+#  1. The Mesa GPU drivers and the LLVM they pull in (about 190 MB). Debian's
+#     FFmpeg depends on them for on-screen rendering through SDL, which a
+#     server never does; no FFmpeg program links them.
+#  2. mount, su, nsenter and the other util-linux programs, which are never run
+#     here and are what the current util-linux advisories describe. (The
+#     libraries of that source package have to stay.)
+#  3. Every setuid and setgid bit.
+#
+# #ASSUME: external-resource: FFmpeg loads and decodes without the Mesa drivers,
+# and nothing at run time calls a util-linux program. dpkg now records unmet
+# dependencies, so run "apt-get install" in this stage before the removal, not
+# in an image built on top of this one.
+# #VERIFY: the ldd and ffmpeg checks below fail the build if a library is
+# missing; scripts/compose_e2e.py runs a job through both stacks on this image.
+RUN apt-get update \
+    && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends \
     ca-certificates \
-    curl \
-    # FFmpeg for audio/video extraction and conversion
     ffmpeg \
-    # libsndfile for soundfile Python package
-    libsndfile1 \
-    # Additional audio codec support
-    libavcodec-extra \
-    && rm -rf /var/lib/apt/lists/*
+    && apt-get purge -y --allow-remove-essential bsdutils login mount util-linux \
+    && dpkg --purge --force-depends \
+    libgl1-mesa-dri libglx-mesa0 mesa-libgallium libllvm19 libz3-4 \
+    && find / -xdev -perm /6000 -type f -exec chmod a-s {} + \
+    && rm -rf /var/lib/apt/lists/* \
+    && ldd /usr/bin/ffmpeg /usr/bin/ffprobe > /tmp/check.ldd \
+    && ! grep "not found" /tmp/check.ldd \
+    && ffmpeg -v error -f lavfi -i sine=duration=1 -c:a flac -f flac /tmp/check.flac \
+    && ffprobe -v error /tmp/check.flac \
+    && rm /tmp/check.ldd /tmp/check.flac
 
-# Security: Create non-root user
-RUN groupadd -r appuser && useradd -r -g appuser -u 1000 appuser
+# Non-root user. It owns only the two data directories; the code and the
+# virtual environment stay read-only to it.
+RUN groupadd -r appuser && useradd -r -m -g appuser -u 1000 appuser
 
-# Create temp directory for audio processing
-RUN mkdir -p /app/temp && chown appuser:appuser /app/temp
+# Both directories are mount points of volumes shared by the API and the worker.
+# A new named volume copies their owner and mode from the image.
+RUN mkdir -p /app/temp /app/artifacts \
+    && chown appuser:appuser /app/temp /app/artifacts \
+    && chmod 0700 /app/temp /app/artifacts
 
-# Set working directory
 WORKDIR /app
 
-# Copy virtual environment from builder
-COPY --from=builder --chown=appuser:appuser /app/.venv /app/.venv
+COPY --from=builder /app/.venv /app/.venv
+COPY --from=builder /app/src /app/src
 
-# Copy application code
-COPY --chown=appuser:appuser . .
-
-# Set environment variables
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PATH="/app/.venv/bin:$PATH" \
     PYTHONPATH=/app/src \
-    # Audio processing temp directory
-    AUDIO_TEMP_DIR=/app/temp
+    AUDIO_TEMP_DIR=/app/temp \
+    ARTIFACT_DIR=/app/artifacts
 
-# Expose port for FastAPI
 EXPOSE 8000
 
-# Switch to non-root user
 USER appuser
 
-# Default command - can be overridden in docker-compose
-# For API server: uvicorn audio_processor.api:app --host 0.0.0.0 --port 8000
-# For ARQ worker: arq audio_processor.jobs.worker.WorkerSettings
-CMD ["audio_processor", "--help"]
-
-# =============================================================================
-# Multi-architecture support
-# =============================================================================
-# Build for multiple platforms:
-# docker buildx build --platform linux/amd64,linux/arm64 -t myimage:latest .
+# The API. The worker runs the same image with:
+#   arq audio_processor.jobs.worker.WorkerSettings
+CMD ["uvicorn", "audio_processor.api:app", "--host", "0.0.0.0", "--port", "8000"]

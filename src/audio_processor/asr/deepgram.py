@@ -25,6 +25,7 @@ from audio_processor.asr.utterances import (
     assemble_result,
     clip_unit,
     finite_float,
+    language_code,
     load_payload,
 )
 from audio_processor.core.models import Word, speaker_id
@@ -215,13 +216,12 @@ class DeepgramProvider:
             )
 
         language = request.language
-        detected = channel.get("detected_language")
         # Multilingual requests list the detected languages, most words first.
         spoken = as_list(alternative.get("languages")) if language == "multi" else None
-        if isinstance(detected, str):
-            language = detected
-        elif spoken and isinstance(spoken[0], str):
-            language = spoken[0]
+        detected = language_code(channel.get("detected_language"))
+        if detected is None and spoken:
+            detected = language_code(spoken[0])
+        language = detected or language
         return assemble_result(
             transcript=transcript,
             words=words,

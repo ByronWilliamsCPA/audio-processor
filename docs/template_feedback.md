@@ -656,10 +656,15 @@ duplicate `core-validation` job (PR #80), which left this required check with no
 1. In `validation-summary`, exit with an error when the result of `dead-code` or `link-check` is not `success`.
 2. Keep the findings of those tools advisory if wanted, so that only a crashed job blocks a merge. Say so in the summary text.
 3. Print "All validation checks passed!" only when that is true.
+4. Drop `--exclude-mail` from the link check. The lychee version that `lychee-action` installs rejects it with exit 2
+   and `fail: false` reports success, so no link was ever checked. Fail when the report counts no links.
+5. Use `uv sync --locked` in one job, so that a lock file that no longer matches `pyproject.toml` fails.
+6. Do not let the inline gate in `security-analysis.yml` accept a "skipped" result.
 
 **Affected Files**:
 
 - `{{cookiecutter.project_slug}}/.github/workflows/pr-validation.yml`
+- `{{cookiecutter.project_slug}}/.github/workflows/security-analysis.yml`
 
 ---
 
@@ -716,29 +721,31 @@ Coverage goes up, and the code does not work.
 
 ---
 
-### Gate jobs block egress with an empty allow list, and can finish without reporting
+### Gate jobs that block egress can finish without reporting
 
 - **Priority**: High
 - **Category**: CI/CD
 - **Discovered**: 2026-12-25
 
-**Issue**: The `gate` jobs in `reuse.yml` and `ci.yml` run harden-runner with `egress-policy: block` and
-`allowed-endpoints: ''`. harden-runner warns that no outbound rules will be configured, so the job is not
-blocking anything, while its DNS proxy does not know `*.actions.githubusercontent.com`, where the runner
-reports its result.
+**Issue**: The `gate` jobs run harden-runner with `egress-policy: block`. GitHub's results service answers on several
+addresses. harden-runner allows the address its own DNS proxy resolved, so a connection the runner opens to another one
+is dropped. The job passes every step, GitHub never hears the result, and the job is cancelled at its time limit.
 
-**Context**: On 2026-12-25 the required check `Check REUSE Compliance` completed every step and was then
-cancelled at its 5 minute limit, three times in a row. It blocked the merge queue. Adding the runner's
-domain to the allow list let it report. The cause is likely but not proven: some runs with the empty list
-had passed.
+**Context**: The required check `Check REUSE Compliance` did this repeatedly and held up the merge queue, first with
+`allowed-endpoints: ''` and again with an allow list that named `*.actions.githubusercontent.com`. The log of the second
+case shows the step passing and `ip address dropped: 140.82.114.21`, while `results-receiver` had resolved to
+`140.82.113.21`. That the dropped address is the results service is inferred from the range, not proven.
 
-**Suggested Fix**: Give every blocking job an explicit allow list that includes
-`*.actions.githubusercontent.com:443`, as a gate job has no other network need.
+**Suggested Fix**: Use `egress-policy: audit` in gate jobs, which run no repository code, and give them
+`permissions: {}`. An allow list by domain name cannot make `block` reliable here.
 
 **Affected Files**:
 
 - `{{cookiecutter.project_slug}}/.github/workflows/reuse.yml`
 - `{{cookiecutter.project_slug}}/.github/workflows/ci.yml`
+- `{{cookiecutter.project_slug}}/.github/workflows/pr-validation.yml`
+
+---
 
 ### Logging setup is never called, and its tracebacks can print secrets
 
@@ -759,6 +766,128 @@ record, set `hide_input_in_errors=True` on the settings model, and add a test th
 
 - `{{cookiecutter.project_slug}}/src/{{cookiecutter.project_slug}}/utils/logging.py`
 - `{{cookiecutter.project_slug}}/src/{{cookiecutter.project_slug}}/core/config.py`
+
+---
+
+### Template container files cannot start a FastAPI and ARQ project
+
+- **Priority**: High
+- **Category**: Configuration
+- **Discovered**: 2026-12-25
+
+**Issue**: Three defects in the generated container setup:
+
+1. The `Dockerfile` runs `uv sync` with no `--extra`, so a project that keeps its web framework and queue in optional extras builds an image that cannot import them.
+2. `docker-compose.prod.yml` sets `volumes: []` to drop development mounts. Compose appends lists when files are layered, so the mounts remain; only `!override` or `!reset` removes them.
+3. The same overlay sets `deploy.replicas: 2` for a service that has `container_name` and a fixed host port, which Compose rejects.
+
+**Context**: Found while making both compose stacks finish a job end to end. The API and worker could not start, and the production overlay failed to come up.
+
+**Suggested Fix**:
+
+1. Pass the runtime extras to `uv sync` in the template `Dockerfile`, and add an image smoke test that imports the application.
+2. Ship a production compose file that is complete on its own, or use `!override` and `!reset`.
+3. Remove `container_name` from services that the template scales.
+
+**Affected Files**:
+
+- `{{cookiecutter.project_slug}}/Dockerfile`
+- `{{cookiecutter.project_slug}}/docker-compose.yml`
+- `{{cookiecutter.project_slug}}/docker-compose.prod.yml`
+
+---
+
+### The fuzzing setup fuzzes nothing and cannot build
+
+- **Priority**: Medium
+- **Category**: CI/CD, Testing
+- **Discovered**: 2026-12-25
+
+**Issue**: The generated `fuzz/fuzz_input_validation.py` never imports the project, so it tests nothing.
+`.dockerignore` excludes `fuzz/`, which `.clusterfuzzlite/Dockerfile` copies, so the ClusterFuzzLite build fails.
+
+**Context**: The weekly fuzzing run failed at the build step.
+
+**Suggested Fix**: Do not generate a placeholder harness. Either leave fuzzing out until a project has a target, or
+generate a harness that imports the package and runs it with `uv run --with atheris`, which needs no container.
+
+**Affected Files**:
+
+- `{{cookiecutter.project_slug}}/fuzz/`
+- `{{cookiecutter.project_slug}}/.clusterfuzzlite/`
+- `{{cookiecutter.project_slug}}/.dockerignore`
+- `{{cookiecutter.project_slug}}/.github/workflows/cifuzzy.yml`
+
+---
+
+### The mutation testing job cannot test anything and reports 100%
+
+- **Priority**: High
+- **Category**: CI/CD, Testing
+- **Discovered**: 2026-12-25
+
+**Issue**: The org `python-mutation.yml` passes `--paths-to-mutate`, `--tests-dir` and `--no-progress`, which mutmut 3
+rejects, hides that with `|| true`, and reports a score of 100 when the total is 0. The template's `[tool.mutmut]`
+(`paths_to_mutate` and `tests_dir` as strings) also crashes mutmut 3 with a `TypeError`.
+
+**Context**: Running the job's command locally with mutmut 3.8.1.
+
+**Suggested Fix**: In the reusable workflow, configure mutmut only through `pyproject.toml`, drop `|| true`, and fail
+when no mutant was tested. In the template, write `source_paths` and `pytest_add_cli_args_test_selection` as arrays.
+
+**Affected Files**:
+
+- `ByronWilliamsCPA/.github/.github/workflows/python-mutation.yml`
+- `{{cookiecutter.project_slug}}/.github/workflows/mutation-testing.yml`
+- `{{cookiecutter.project_slug}}/pyproject.toml`
+- `{{cookiecutter.project_slug}}/noxfile.py`
+- `{{cookiecutter.project_slug}}/.mutmut_config`
+
+---
+
+### Type errors and FIPS errors cannot fail CI
+
+- **Priority**: Medium
+- **Category**: CI/CD
+- **Discovered**: 2026-12-25
+
+**Issue**: The org `python-ci.yml` turns a BasedPyright failure into a warning. In `fips-compatibility.yml`,
+`EXIT_CODE=$?` after a pipe into `tee` reads the status of `tee`, so the "Check result" step never fails. The checker
+also reports `difflib`'s `get_opcodes` as a DES cipher.
+
+**Context**: Search for swallowed failures. The checker reports one error here, from that false match, while the
+workflow would pass.
+
+**Suggested Fix**: Let BasedPyright errors fail. Use `EXIT_CODE=${PIPESTATUS[0]}`, and match cipher names as whole
+words. Fix the false match first, or the job starts failing.
+
+**Affected Files**:
+
+- `ByronWilliamsCPA/.github/.github/workflows/python-ci.yml`
+- `{{cookiecutter.project_slug}}/.github/workflows/fips-compatibility.yml`
+- `{{cookiecutter.project_slug}}/scripts/check_fips_compatibility.py`
+
+---
+
+### FIPS checker matches cipher names inside other words
+
+- **Priority**: Low
+- **Category**: Tooling
+- **Discovered**: 2026-12-25
+
+**Issue**: `scripts/check_fips_compatibility.py` tests whether a cipher name such as `des` occurs anywhere in a function
+name, so the standard library's `SequenceMatcher.get_opcodes` is reported as a non-FIPS cipher.
+
+**Context**: The FIPS bot comment on a pull request reported that it introduced incompatible code. No cipher is involved.
+The workflow also cannot fail, because it reads the exit status of `tee`.
+
+**Suggested Fix**: Match names on word boundaries, add `arc4` and `des3` to the list, test both, and read
+`PIPESTATUS[0]` in the workflow once the false match is gone.
+
+**Affected Files**:
+
+- `{{cookiecutter.project_slug}}/scripts/check_fips_compatibility.py`
+- `{{cookiecutter.project_slug}}/.github/workflows/fips-compatibility.yml`
 
 ---
 

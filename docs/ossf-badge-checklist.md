@@ -93,8 +93,8 @@ tags:
 | `security_context` | MET | Least-privilege workflow tokens in GitHub Actions; Pydantic Settings for secrets; see `SECURITY.md`. |
 | `security_static_analysis` | MET | Bandit and Ruff `S`-category rules run in CI. CodeQL was removed 2026-09 (GitHub Advanced Security billing). |
 | `security_static_analysis_fixed` | MET | CI fails on any HIGH/CRITICAL Bandit finding; `CLAUDE.md` prohibits suppression without documented justification. |
-| `security_dynamic_analysis` | MET | ClusterFuzzLite (`cifuzzy.yml`) runs fuzz targets on every PR; Atheris instrumentation in `.clusterfuzzlite/`. |
-| `security_dynamic_analysis_unsafe` | MET | Atheris fuzz targets use ASan/UBSan instrumentation enabled by the ClusterFuzzLite base builder. |
+| `security_dynamic_analysis` | MET | Atheris (`cifuzzy.yml`) fuzzes the vendor response parsers and output files on pull requests and weekly. |
+| `security_dynamic_analysis_unsafe` | N/A | The project's own code is Python only, a memory-safe language. |
 
 ---
 

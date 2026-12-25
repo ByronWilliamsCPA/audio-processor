@@ -42,7 +42,7 @@ uv run pytest -m "unit"
 uv run pytest -v --tb=short
 
 # Run mutation testing
-uv run mutmut run --paths-to-mutate=src/
+uv run mutmut run  # what it mutates: [tool.mutmut]
 
 # Run property-based tests
 uv run pytest --hypothesis-show-statistics

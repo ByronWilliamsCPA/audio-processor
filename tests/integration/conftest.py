@@ -15,6 +15,12 @@ from audio_processor.services.audio_converter import AudioConverter
 from tests.fake_vendor import KEY, FakeVendor
 from tests.integration.job_env import JobEnv, require_media_tools
 
+# Pytest reads these hooks from here and applies them to this folder only.
+from tests.skip_guard import (
+    pytest_make_collect_report,  # noqa: F401
+    pytest_runtest_makereport,  # noqa: F401
+)
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
     from pathlib import Path

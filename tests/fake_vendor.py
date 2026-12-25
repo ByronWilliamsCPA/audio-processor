@@ -36,6 +36,11 @@ class Received:
 class FakeVendor:
     """Answer transcription requests and remember them.
 
+    Args:
+        host: Address to listen on. Tests use loopback; the compose stacks
+            reach it from other containers.
+        port: Port, or 0 for any free one.
+
     Attributes:
         requests: Every request received, in order.
         statuses: Statuses to answer with first; then 200.
@@ -45,7 +50,7 @@ class FakeVendor:
         release: While cleared, requests are read but not answered.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, host: str = "127.0.0.1", port: int = 0) -> None:
         self.requests: list[Received] = []
         self.statuses: list[int] = []
         self.error_headers: dict[str, str] = {}
@@ -62,7 +67,7 @@ class FakeVendor:
             def log_message(self, *args: object) -> None:  # pyright: ignore[reportIncompatibleMethodOverride]
                 _ = args
 
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._server = ThreadingHTTPServer((host, port), Handler)
         self._server.daemon_threads = True
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()

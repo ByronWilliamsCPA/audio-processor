@@ -1,46 +1,88 @@
 # Mutation Testing for Audio Processor
-# Validates test effectiveness by introducing code mutations.
 #
-# This is a thin caller to the org-level reusable workflow.
+# Changes the code that turns a vendor response into a transcript, one small
+# change at a time, and checks that some test fails for each. What is mutated
+# and which tests run: [tool.mutmut] in pyproject.toml.
 #
 # Documentation: https://mutmut.readthedocs.io/
 name: Mutation Testing
 
 on:
-  # Weekly schedule - Sundays at 2 AM UTC
   schedule:
-    - cron: '0 2 * * 0'
-  # Manual trigger with configurable threshold
+    - cron: '0 2 * * 0'  # Sundays at 02:00 UTC
   workflow_dispatch:
     inputs:
       mutation_threshold:
-        description: 'Minimum mutation score threshold (%)'
+        description: 'Minimum mutation score (%)'
         required: false
         default: '80'
         type: string
 
-# Cancel in-progress runs for same PR/branch
 concurrency:
-  group: mutation-${{ github.event.pull_request.number || github.ref }}
+  group: mutation-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
   contents: read
-  pull-requests: write
 
 jobs:
   mutation:
     name: Mutation Testing
-    # Skip on forks (no PR comment permissions)
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    uses: ByronWilliamsCPA/.github/.github/workflows/python-mutation.yml@a81c5c7d06a27f27a7d6d965934100f9b80139d6  # main (PR #142 merged 2026-05-19)
-    with:
-      python-version: '3.12'
-      source-directory: 'src'
-      test-directory: 'tests'
-      mutation-threshold: ${{ github.event.inputs.mutation_threshold && fromJSON(github.event.inputs.mutation_threshold) || 80 }}
-      fail-under-threshold: ${{ github.event_name != 'schedule' }}
-      post-pr-comment: true
-      no-build: false  # project uses hatchling build backend; uv must build the editable install
-      timeout-minutes: 60
-    secrets: inherit
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25  # v2.22.1
+        with:
+          egress-policy: audit
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884  # v10.3.0
+        with:
+          enable-cache: true
+
+      - name: Run mutmut
+        run: |
+          uv sync --python 3.12 --frozen --all-extras
+          uv run --frozen mutmut run
+          uv run --frozen mutmut export-cicd-stats
+          uv run --frozen mutmut results > mutants/survivors.txt
+
+      - name: Check the mutation score
+        env:
+          THRESHOLD: ${{ github.event.inputs.mutation_threshold || '80' }}
+        run: |
+          if ! [[ "$THRESHOLD" =~ ^[0-9]+$ ]]; then
+            echo "::error::the minimum score must be a whole number"
+            exit 1
+          fi
+          stats=mutants/mutmut-cicd-stats.json
+          tested=$(jq '.total - .skipped' "$stats")
+          caught=$(jq '.killed + .timeout' "$stats")
+          interrupted=$(jq '.check_was_interrupted_by_user' "$stats")
+          if [ "$tested" -eq 0 ] || [ "$interrupted" -ne 0 ]; then
+            echo "::error::mutmut tested nothing or was interrupted"
+            exit 1
+          fi
+          score=$((caught * 100 / tested))
+          echo "Mutation score: ${score}% (${caught} of ${tested}, minimum ${THRESHOLD}%)" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$score" -lt "$THRESHOLD" ]; then
+            echo "::error::the mutation score is below the minimum"
+            exit 1
+          fi
+
+      - name: Upload the surviving mutants
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: mutation-results
+          path: |
+            mutants/mutmut-cicd-stats.json
+            mutants/survivors.txt
+          retention-days: 30
+          if-no-files-found: ignore
