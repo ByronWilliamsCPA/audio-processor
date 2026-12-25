@@ -241,22 +241,6 @@ def send_once(
     Raises:
         ASRRequestError: For every other outcome.
     """
-    # #CRITICAL: security: errors built below must not carry the httpx exception
-    # or request, whose headers hold the API key, so they are raised outside the
-    # except blocks and __context__ stays empty.
-    # #VERIFY: tests/unit/test_asr_http.py renders each error with its locals
-    # and searches for the key.
-    try:
-        opened = httpx.Client() if client is None else nullcontext(client)
-    except (OSError, ValueError, ssl.SSLError) as exc:
-        msg = f"Could not set up the HTTP client ({type(exc).__name__})"
-        raise ASRRequestError(
-            msg,
-            vendor=vendor,
-            error_code=ErrorCode.INTERNAL_ERROR,
-            may_have_billed=False,
-        ) from None
-
     # #ASSUME: timing: the read timeout outlasts the vendor's own processing
     # limit (10 minutes at Deepgram, then 504), so we rarely give up first.
     # #VERIFY: Settings.asr_timeout_seconds stays above 660.
@@ -266,6 +250,24 @@ def send_once(
         write=WRITE_TIMEOUT_SECONDS,
         pool=POOL_TIMEOUT_SECONDS,
     )
+    # #CRITICAL: security: errors built below must not carry the httpx exception
+    # or request, whose headers hold the API key, so they are raised outside the
+    # except blocks and __context__ stays empty.
+    # #VERIFY: tests/unit/test_asr_http.py renders each error with its locals
+    # and searches for the key.
+    try:
+        opened = (
+            httpx.Client(timeout=timeout) if client is None else nullcontext(client)
+        )
+    except (OSError, ValueError, ssl.SSLError) as exc:
+        msg = f"Could not set up the HTTP client ({type(exc).__name__})"
+        raise ASRRequestError(
+            msg,
+            vendor=vendor,
+            error_code=ErrorCode.INTERNAL_ERROR,
+            may_have_billed=False,
+        ) from None
+
     answer: httpx.Response | None = None
     failure: _Failure | None = None
     started = time.monotonic()

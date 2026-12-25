@@ -15,9 +15,18 @@ from audio_processor.core.redaction import REDACTED, redact
     [
         ("Authorization: Token abcdef0123456789", "abcdef0123456789"),
         ("header Bearer eyJhbGciOi.payload.signature", "eyJhbGciOi"),
-        ("{'xi-api-key': 'sk_0123456789abcdef'}", "sk_0123456789abcdef"),
-        ("https://host/path?api_key=abc123def456&x=1", "abc123def456"),
-        ("redis://worker:hunter2secret@redis:6379/0", "hunter2secret"),
+        (
+            "{'xi-api-key': 'sk_0123456789abcdef'}",  # pragma: allowlist secret
+            "sk_0123456789abcdef",
+        ),
+        (
+            "https://host/path?api_key=abc123def456&x=1",  # pragma: allowlist secret
+            "abc123def456",  # pragma: allowlist secret
+        ),
+        (
+            "redis://worker:hunter2secret@redis:6379/0",  # pragma: allowlist secret
+            "hunter2secret",
+        ),
     ],
 )
 def test_credential_shapes_are_removed(text: str, secret: str) -> None:
