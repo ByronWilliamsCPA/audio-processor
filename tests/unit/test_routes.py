@@ -533,3 +533,59 @@ async def test_health_answers_while_an_upload_is_probed(
 
     assert health.status_code == 200
     assert still_probing
+
+
+@pytest.mark.usefixtures("converter")
+class TestPipelineIdentifiers:
+    """document_id and trace_id, as the Ingest contract sends them."""
+
+    def test_stores_and_reports_the_callers_identifiers(
+        self, client: TestClient
+    ) -> None:
+        document, trace = str(uuid.uuid4()), str(uuid.uuid4())
+
+        response = _upload(client, document_id=document.upper(), trace_id=trace)
+
+        assert response.status_code == 202
+        job_id = response.json()["job_id"]
+        options = _get_job_store()[job_id]["input"]
+        assert (options["document_id"], options["trace_id"]) == (document, trace)
+        status = client.get(f"/api/v1/status/{job_id}").json()
+        assert (status["document_id"], status["trace_id"]) == (document, trace)
+
+    def test_the_job_id_stands_in_for_an_identifier_not_sent(
+        self, client: TestClient
+    ) -> None:
+        response = _upload(client, trace_id="  ")
+
+        job_id = response.json()["job_id"]
+        status = client.get(f"/api/v1/status/{job_id}").json()
+        assert status["document_id"] == status["trace_id"] == job_id
+
+    @pytest.mark.parametrize("field", ["document_id", "trace_id"])
+    def test_refuses_an_identifier_that_is_no_uuid_before_touching_the_file(
+        self, client: TestClient, converter: NonCallableMagicMock, field: str
+    ) -> None:
+        response = _upload(client, **{field: "doc-42/secret"})
+
+        assert response.status_code == 422
+        assert response.json() == {
+            "detail": f"{field} must be a UUID",
+            "error_code": "INVALID_REQUEST",
+        }
+        assert converter.validate_file.call_count == 0
+        assert _uploads() == []
+        assert _records() == []
+
+    def test_results_carry_the_identifiers(self, client: TestClient) -> None:
+        document = str(uuid.uuid4())
+        job_id = _record(
+            JobStatus.COMPLETED,
+            input={"document_id": document, "trace_id": "not-kept"},
+            result=_job_result("transcript.txt"),
+        )
+
+        results = client.get(f"/api/v1/results/{job_id}").json()
+
+        assert results["document_id"] == document
+        assert results["trace_id"] is None

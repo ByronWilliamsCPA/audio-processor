@@ -387,6 +387,10 @@ class AudioJobInput(BaseModel):
         callback_url (str | None): Optional webhook URL for completion notification.
         provider (str | None): Speech-to-text vendor; None uses the default.
         keyterms (tuple[str, ...]): Names and terms the vendor should expect.
+        document_id (str | None): Ingest's identifier of the document, as a
+            UUID. The job identifier stands in when the caller sent none.
+        trace_id (str | None): Identifier of the pipeline run, as a UUID, with
+            the same stand-in.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -401,6 +405,8 @@ class AudioJobInput(BaseModel):
     callback_url: str | None = None
     provider: str | None = None
     keyterms: tuple[str, ...] = ()
+    document_id: str | None = None
+    trace_id: str | None = None
 
 
 class AudioJobProgress(BaseModel):
@@ -492,6 +498,9 @@ class JobStatusResponse(BaseModel):
     Attributes:
         job_id (UUID): Job identifier.
         status (JobStatus): Current status.
+        document_id (UUID | None): Ingest's identifier of the document. None
+            only for a job stored before identifiers were kept.
+        trace_id (UUID | None): Identifier of the pipeline run, likewise.
         progress (AudioJobProgress | None): Progress information (if processing).
         result_url (str | None): URL to fetch results (if completed).
         error (str | None): Error message (if failed).
@@ -504,6 +513,8 @@ class JobStatusResponse(BaseModel):
 
     job_id: UUID
     status: JobStatus
+    document_id: UUID | None = None
+    trace_id: UUID | None = None
     progress: AudioJobProgress | None = None
     result_url: str | None = None
     error: str | None = None

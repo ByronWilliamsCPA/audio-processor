@@ -255,6 +255,8 @@ class _Attempt:
             audio_sha256=outcome.raw.audio_sha256,
             audio_duration_seconds=prepared.duration_seconds,
             quality=quality,
+            document_id=options.document_id,
+            trace_id=options.trace_id,
             keyterms=options.keyterms,
             review_budget_seconds=settings.review_budget_minutes * 60,
             secondary_result=secondary,

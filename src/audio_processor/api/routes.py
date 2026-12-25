@@ -308,6 +308,56 @@ def _resolve_options(
     )
 
 
+def _resolve_identifier(value: str | None, field: str, job_id: str) -> str:
+    """Read a caller's identifier, or stand the job identifier in for it.
+
+    It is checked here, before the file is stored or anything is paid for,
+    because the transcript metadata only holds UUIDs.
+
+    Args:
+        value (str | None): What the caller sent.
+        field (str): Name of the form field.
+        job_id (str): Identifier of the job being made.
+
+    Returns:
+        str: The UUID in its usual form.
+
+    Raises:
+        CodedHTTPError: 422 if the caller sent something that is not a UUID.
+    """
+    if value is None or not value.strip():
+        return job_id
+    try:
+        return str(uuid.UUID(value.strip()))
+    except ValueError:
+        raise CodedHTTPError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f"{field} must be a UUID",
+            RequestErrorCode.INVALID_REQUEST,
+        ) from None
+
+
+def _identifiers(job: JobRecord) -> tuple[uuid.UUID | None, uuid.UUID | None]:
+    """Read the identifiers a job was submitted with.
+
+    Args:
+        job (JobRecord): The job record.
+
+    Returns:
+        tuple[uuid.UUID | None, uuid.UUID | None]: Document and trace
+        identifiers; None where the record holds none that can be read.
+    """
+    values = job.get("input")
+    stored = cast("dict[str, object]", values) if isinstance(values, dict) else {}
+    found: list[uuid.UUID | None] = []
+    for field in ("document_id", "trace_id"):
+        try:
+            found.append(uuid.UUID(str(stored.get(field))))
+        except ValueError:
+            found.append(None)
+    return found[0], found[1]
+
+
 @router.post(
     "/process",
     status_code=status.HTTP_202_ACCEPTED,
@@ -321,6 +371,14 @@ async def process_audio(
     request: Request,
     *,
     file: Annotated[UploadFile, File(description="Audio or video file to process")],
+    document_id: Annotated[
+        str | None,
+        Form(description="UUID of the source document; the job id if omitted"),
+    ] = None,
+    trace_id: Annotated[
+        str | None,
+        Form(description="UUID of the pipeline run; the job id if omitted"),
+    ] = None,
     enable_diarization: Annotated[
         bool,
         Form(description="Enable speaker diarization"),
@@ -354,6 +412,8 @@ async def process_audio(
     Args:
         request (Request): FastAPI request object.
         file (Annotated[UploadFile, File(description='Audio or video file to process')]): Uploaded audio or video file.
+        document_id (Annotated[str | None, Form(description='UUID of the source document; the job id if omitted')]): Ingest's identifier of the document.
+        trace_id (Annotated[str | None, Form(description='UUID of the pipeline run; the job id if omitted')]): Identifier of the pipeline run.
         enable_diarization (Annotated[bool, Form(description='Enable speaker diarization')]): Whether to identify speakers.
         enable_summarization (Annotated[bool, Form(description='Ask the vendor for a summary (English only)')]): Whether to generate a summary.
         language (Annotated[str | None, Form(description="Language code (e.g., 'en', 'es') or 'multi'")]): Language of the recording.
@@ -382,9 +442,13 @@ async def process_audio(
     )
 
     job_id = str(uuid.uuid4())
+    document = _resolve_identifier(document_id, "document_id", job_id)
+    trace = _resolve_identifier(trace_id, "trace_id", job_id)
     logger.info(
         "audio_upload_received",
         job_id=job_id,
+        document_id=document,
+        trace_id=trace,
         content_type=file.content_type,
         provider=chosen_provider,
         enable_diarization=enable_diarization,
@@ -429,6 +493,8 @@ async def process_audio(
             callback_url=callback_url,
             provider=chosen_provider,
             keyterms=terms,
+            document_id=document,
+            trace_id=trace,
         )
 
         # Persist the job record to the shared store (single source of truth
@@ -591,9 +657,12 @@ async def get_job_status(
             updated_at=_parse_iso(values.get("updated_at")) or created_at,
         )
 
+    document, trace = _identifiers(job)
     return JobStatusResponse(
         job_id=uuid.UUID(job_id),
         status=JobStatus(str(job["status"])),
+        document_id=document,
+        trace_id=trace,
         progress=progress,
         result_url=result_url,
         error=str(job["error"]) if job.get("error") else None,
@@ -649,9 +718,12 @@ async def get_job_results(
         if files.path(job_id, name) is not None
     }
 
+    document, trace = _identifiers(job)
     return JobResultsResponse(
         job_id=job_id,
         status=JobStatus.COMPLETED,
+        document_id=document,
+        trace_id=trace,
         processing=ProcessingTimes(
             created_at=_parse_iso(job.get("created_at")),
             completed_at=_parse_iso(job.get("completed_at")),
