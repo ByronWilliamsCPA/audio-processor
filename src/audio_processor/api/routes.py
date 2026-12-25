@@ -345,14 +345,25 @@ def _resolve_identifier(value: str | None, field: str, job_id: str) -> str:
     """
     if value is None or not value.strip():
         return job_id
+    written = value.strip().lower()
     try:
-        return str(uuid.UUID(value.strip()))
+        parsed = uuid.UUID(written)
     except ValueError:
+        parsed = None
+    # uuid.UUID also reads "+", "_" and stray braces, and would hand back an
+    # identifier the caller never sent.
+    if parsed is None or written not in {
+        str(parsed),
+        parsed.hex,
+        f"urn:uuid:{parsed}",
+        f"{{{parsed}}}",
+    }:
         raise CodedHTTPError(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             f"{field} must be a UUID",
             RequestErrorCode.INVALID_REQUEST,
-        ) from None
+        )
+    return str(parsed)
 
 
 def _resolve_callback(url: str | None) -> str | None:

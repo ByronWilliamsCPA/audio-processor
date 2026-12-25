@@ -567,11 +567,43 @@ class TestPipelineIdentifiers:
         status = client.get(f"/api/v1/status/{job_id}").json()
         assert status["document_id"] == status["trace_id"] == job_id
 
-    @pytest.mark.parametrize("field", ["document_id", "trace_id"])
-    def test_refuses_an_identifier_that_is_no_uuid_before_touching_the_file(
-        self, client: TestClient, converter: NonCallableMagicMock, field: str
+    @pytest.mark.parametrize(
+        "written",
+        [
+            "12345678-ABCD-4bcd-9abc-123456789ABC",
+            "12345678abcd4bcd9abc123456789abc",  # pragma: allowlist secret
+            "urn:uuid:12345678-abcd-4bcd-9abc-123456789abc",
+            "{12345678-abcd-4bcd-9abc-123456789abc}",
+        ],
+    )
+    def test_takes_the_usual_ways_of_writing_a_uuid(
+        self, client: TestClient, written: str
     ) -> None:
-        response = _upload(client, **{field: "doc-42/secret"})
+        response = _upload(client, document_id=written)
+
+        assert response.status_code == 202, response.json()
+        stored = _get_job_store()[response.json()["job_id"]]["input"]["document_id"]
+        assert stored == "12345678-abcd-4bcd-9abc-123456789abc"
+
+    @pytest.mark.parametrize("field", ["document_id", "trace_id"])
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "doc-42/secret",
+            # uuid.UUID reads these as an identifier nobody sent.
+            "+1234567812341234123412345678901",
+            "1234_567812341234123412345678901",
+            "{{{12345678-1234-1234-1234-123456789012",
+        ],
+    )
+    def test_refuses_an_identifier_that_is_no_uuid_before_touching_the_file(
+        self,
+        client: TestClient,
+        converter: NonCallableMagicMock,
+        field: str,
+        value: str,
+    ) -> None:
+        response = _upload(client, **{field: value})
 
         assert response.status_code == 422
         assert response.json() == {
