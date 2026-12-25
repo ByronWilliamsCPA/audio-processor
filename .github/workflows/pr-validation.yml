@@ -1,8 +1,9 @@
 # PR Validation for Audio Processor
-# Comprehensive pull request validation using org-level workflow plus additional checks.
 #
-# This workflow calls the org-level PR validation workflow and adds supplementary
-# checks for dead code detection and documentation links.
+# "Dependency & Standards Validation" is a required check. It passes only when
+# uv.lock matches pyproject.toml, vulture could check the code, and the link
+# check checked links. It does not scan for vulnerabilities: ci.yml runs
+# pip-audit and security-analysis.yml runs OSV-Scanner.
 name: PR Validation
 
 on:
