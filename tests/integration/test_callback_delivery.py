@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import subprocess
+import sys
 from typing import TYPE_CHECKING
 
 import pytest
@@ -262,3 +264,51 @@ async def test_a_receiver_is_given_the_whole_configured_time(
         await sender.drain(30)
 
     assert [e["event"] for e in events] == ["callback_sent"]
+
+
+# Set up logging as a service process does, at its most talkative, and send one
+# callback. A new interpreter, because logging set-up is process wide.
+_SEND_WITH_SERVICE_LOGGING = """
+import asyncio, sys
+from audio_processor.core.config import settings
+from audio_processor.core.models import JobStatus
+from audio_processor.services.callbacks import CallbackSender
+from audio_processor.utils.logging import setup_logging
+from pydantic import SecretStr
+
+setup_logging(level="DEBUG", json_logs=True)
+settings.callback_allowed_hosts = sys.argv[1]
+settings.callback_secret = SecretStr(sys.argv[2])
+settings.callback_allow_http = True
+
+async def main() -> None:
+    sender = CallbackSender()
+    job = {"callback_url": sys.argv[3], "provider": "deepgram"}
+    sender.notify("job-1", job, JobStatus.QUEUED, percent=0)
+    await sender.drain(30)
+
+asyncio.run(main())
+"""
+
+
+async def test_a_service_at_debug_level_logs_neither_the_url_nor_the_secret(
+    receiver: CallbackReceiver,
+) -> None:
+    url = str(_input(receiver)["callback_url"])
+
+    # In a thread, so that this loop is not held while the process runs.
+    ran = await asyncio.to_thread(
+        subprocess.run,
+        [sys.executable, "-c", _SEND_WITH_SERVICE_LOGGING, receiver.host, SECRET, url],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    logged = ran.stdout + ran.stderr
+    assert ran.returncode == 0, logged
+    assert len(receiver.calls) == 1
+    assert "callback_sent" in logged
+    assert SECRET not in logged
+    assert _TOKEN not in logged
