@@ -405,7 +405,7 @@ def run(stack: Stack, args: argparse.Namespace) -> None:
 def main() -> None:
     """Parse the command line and run the chosen stacks."""
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
-    parser.add_argument("stacks", nargs="*", choices=[*STACKS, []], help="default: all")
+    parser.add_argument("stacks", nargs="*", metavar="stack", help="dev, prod or both")
     parser.add_argument("--project", default="audio-processor-e2e")
     parser.add_argument("--image-tag", default="e2e", help="tag of audio_processor")
     parser.add_argument("--no-build", action="store_true", help="use the built image")
@@ -416,6 +416,8 @@ def main() -> None:
         help="another compose file, for a local build workaround",
     )
     args = parser.parse_args()
+    if unknown := set(args.stacks) - set(STACKS):
+        parser.error(f"unknown stack: {', '.join(sorted(unknown))}")
     with tempfile.NamedTemporaryFile(suffix=".env") as env_file:
         for name in args.stacks or list(STACKS):
             run(Stack(name, args, Path(env_file.name)), args)
