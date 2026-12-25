@@ -56,8 +56,15 @@ _SNR_LIMITS_DB: Final = (-10.0, 60.0)
 #
 # A recording with under about a quarter of a second of sound has no 16 such
 # places: the 16th loudest is then the background itself, within 6 dB of the
-# level that nearly every frame reaches (the 5th percentile of the frames
-# that are not digital silence). The loudest held level is used instead.
+# level that nearly every frame reaches (the 5th percentile). The loudest held
+# level is used instead. The percentile runs from the first frame that is not
+# digital silence to the last: padding at either end is not background, but
+# digital silence in the pauses (as noise suppression leaves it) is.
+#
+# #EDGE: DataIntegrity: level alone cannot tell background noise from speech
+# that hardly rises above it, so in a very noisy recording one short loud thump
+# can still make the speech read as silent.
+# #VERIFY: check real noisy recordings before changing the 6 dB.
 _SILENCE_FRAME_SECONDS: Final = 0.025
 _SILENCE_SUSTAIN_FRAMES: Final = 5
 _SILENCE_REFERENCE_RANK: Final = 16
@@ -106,11 +113,11 @@ def _loud_level(frame_rms: FrameValues) -> float:
     held.partition(position)  # In place: a second copy would be megabytes.
     ranked = float(np.min(held[position:]))
 
-    sounding: FrameValues = frame_rms[frame_rms > 0]
-    if sounding.size:
-        background = float(
-            np.percentile(sounding, _BACKGROUND_PERCENTILE, overwrite_input=True)
-        )
+    present: NDArray[np.bool_] = frame_rms > 0
+    if present.any():
+        first = int(np.argmax(present))
+        end = present.size - int(np.argmax(present[::-1]))
+        background = float(np.percentile(frame_rms[first:end], _BACKGROUND_PERCENTILE))
         if ranked <= background * 10 ** (_ABOVE_BACKGROUND_DB / 20):
             return loudest
     return ranked
