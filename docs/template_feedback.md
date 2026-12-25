@@ -845,6 +845,51 @@ when no mutant was tested. In the template, write `source_paths` and `pytest_add
 
 ---
 
+### A blocking gate job with an empty allow list never reports
+
+- **Priority**: High
+- **Category**: CI/CD
+- **Discovered**: 2026-12-25
+
+**Issue**: The inline gate jobs use harden-runner with `egress-policy: block` and `allowed-endpoints: ''`. The REUSE
+gate ran every step and never reported its required check.
+
+**Context**: A pull request stayed pending. That the empty list is the cause is inferred, not proven.
+
+**Suggested Fix**: Allow the runner's endpoints (`api.github.com`, `github.com` and `*.actions.githubusercontent.com`,
+all on port 443) in every gate job.
+
+**Affected Files**:
+
+- `{{cookiecutter.project_slug}}/.github/workflows/ci.yml`
+- `{{cookiecutter.project_slug}}/.github/workflows/reuse.yml`
+
+---
+
+### Type errors and FIPS errors cannot fail CI
+
+- **Priority**: Medium
+- **Category**: CI/CD
+- **Discovered**: 2026-12-25
+
+**Issue**: The org `python-ci.yml` turns a BasedPyright failure into a warning. In `fips-compatibility.yml`,
+`EXIT_CODE=$?` after a pipe into `tee` reads the status of `tee`, so the "Check result" step never fails. The checker
+also reports `difflib`'s `get_opcodes` as a DES cipher.
+
+**Context**: Search for swallowed failures. The checker reports one error here, from that false match, while the
+workflow would pass.
+
+**Suggested Fix**: Let BasedPyright errors fail. Use `EXIT_CODE=${PIPESTATUS[0]}`, and match cipher names as whole
+words. Fix the false match first, or the job starts failing.
+
+**Affected Files**:
+
+- `ByronWilliamsCPA/.github/.github/workflows/python-ci.yml`
+- `{{cookiecutter.project_slug}}/.github/workflows/fips-compatibility.yml`
+- `{{cookiecutter.project_slug}}/scripts/check_fips_compatibility.py`
+
+---
+
 ## Submitting Feedback
 
 Once you've collected feedback, you can:
