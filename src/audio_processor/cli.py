@@ -303,6 +303,8 @@ def process(
         click.echo(
             f"Cross-check not done [{check.error_code}]: {check.error}", err=True
         )
+        if check.error_code == ErrorCode.OUTCOME_UNKNOWN:
+            click.echo(_AFTER_UNKNOWN, err=True)
         sys.exit(EXIT_CROSS_CHECK_FAILED)
 
 

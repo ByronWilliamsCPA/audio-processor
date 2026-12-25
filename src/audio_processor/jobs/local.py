@@ -9,6 +9,7 @@ again; with others it is refused (ADR-012).
 
 from __future__ import annotations
 
+import contextlib
 import os
 import queue
 import tempfile
@@ -25,6 +26,7 @@ from pydantic import ValidationError as PydanticValidationError
 from audio_processor.asr.base import LANGUAGE_PATTERN, ASRRequest
 from audio_processor.asr.factory import PROVIDER_NAMES, create_provider
 from audio_processor.asr.keyterms import parse_keyterms
+from audio_processor.asr.raw_store import DamagedResponseError, RawStore
 from audio_processor.core.artifact_store import (
     ARTIFACT_CONTENT_TYPES,
     write_artifacts,
@@ -45,6 +47,7 @@ from audio_processor.jobs.pipeline import (
     cross_check_deadline,
     failed_cross_check,
     prepare_audio,
+    require_second_key,
     require_second_vendor,
     run_cross_check,
     second_vendor,
@@ -288,6 +291,23 @@ def _transcribe(
         raise TranscriptionError(msg, error_code=ErrorCode.ASR_TIMEOUT) from exc
 
 
+def _require_second_key_for(provider: str | None, raw_dir: Path) -> None:
+    """Refuse a cross-check without a second key before anything changes.
+
+    A first answer that an earlier run saved is still written out without the
+    key. Not if a second answer is saved too: the new files would drop a
+    comparison that was paid for.
+    """
+    try:
+        paid = RawStore(raw_dir).load_latest(second_vendor(provider)) is not None
+    except DamagedResponseError:
+        paid = True  # Something was paid for, so change nothing.
+    if paid:
+        require_second_key(provider)
+    else:
+        require_second_vendor(provider, raw_dir)
+
+
 def _cross_check_in_time(
     audio: PreparedAudio,
     request: ASRRequest,
@@ -296,12 +316,13 @@ def _cross_check_in_time(
     *,
     deadline: StageDeadline,
     stop: threading.Event,
-) -> CrossCheckRun:
+) -> tuple[CrossCheckRun, threading.Thread | None]:
     """Ask the second vendor, but wait no longer than the budget allows.
 
     The HTTP timeout limits each read, not the whole answer, so a vendor that
     trickles would hold back the files of a transcript already paid for. As in
-    the worker, the call is given up on and left to end by itself.
+    the worker, the wait is given up and the call goes on in its thread, which
+    is returned if it is still running (see ``_let_finish``).
     """
     budget = cross_check_deadline(deadline)
     ask = partial(
@@ -316,20 +337,32 @@ def _cross_check_in_time(
     try:
         wait = budget.remaining()
     except JobTimeoutError:
-        return ask()  # No time is left: it reports that without calling.
+        return ask(), None  # No time is left: it reports that without calling.
     answer: queue.Queue[CrossCheckRun] = queue.Queue(maxsize=1)
     # #CRITICAL: timing: a call that nobody waits for must not keep the command
     # running, so its thread is a daemon. If the command ends during the call,
     # the marker in raw/ keeps a rerun from paying for it again.
     # #VERIFY: tests/integration/test_cli_process.py trickles the answer.
-    threading.Thread(target=lambda: answer.put(ask()), daemon=True).start()
+    call = threading.Thread(target=lambda: answer.put(ask()), daemon=True)
+    call.start()
     try:
-        return answer.get(timeout=wait)
+        return answer.get(timeout=wait), None
     except queue.Empty:
-        stop.set()
-        return failed_cross_check(
+        stop.set()  # No further attempt is made.
+        failed = failed_cross_check(
             second_vendor(provider), ErrorCode.ASR_TIMEOUT, CROSS_CHECK_TIMED_OUT
         )
+        return failed, call
+
+
+def _let_finish(call: threading.Thread, deadline: StageDeadline) -> None:
+    """Give a call that was given up on the rest of the job's time to end.
+
+    The files are written by now. A call that ends saves the answer that was
+    paid for, or removes its marker, and a rerun can use either.
+    """
+    with contextlib.suppress(JobTimeoutError):
+        call.join(deadline.remaining())
 
 
 def process_file(source: Path, output_dir: Path, options: LocalOptions) -> JobResult:
@@ -368,10 +401,8 @@ def process_file(source: Path, output_dir: Path, options: LocalOptions) -> JobRe
     if raw_dir.is_symlink():
         msg = "raw in the output directory is a link; use another output directory"
         raise ValidationError(msg, field="output_dir")
-    # Without the second key nothing new is paid for, but a first answer that an
-    # earlier run saved is still written out.
     if options.cross_check:
-        require_second_vendor(options.provider, raw_dir)
+        _require_second_key_for(options.provider, raw_dir)
     saved = _read_run(raw_dir)
     if saved is None:
         _require_unused(output_dir, raw_dir)
@@ -414,8 +445,9 @@ def process_file(source: Path, output_dir: Path, options: LocalOptions) -> JobRe
             prepared, request, options.provider, raw_dir, deadline=deadline, stop=stop
         )
         check = None
+        unfinished = None
         if options.cross_check:
-            check = _cross_check_in_time(
+            check, unfinished = _cross_check_in_time(
                 prepared,
                 request,
                 options.provider,
@@ -437,4 +469,6 @@ def process_file(source: Path, output_dir: Path, options: LocalOptions) -> JobRe
         cross_check_failure=None if check is None else check.facts.error,
     )
     names = write_artifacts(output_dir, render_artifacts(outcome.result, context))
+    if unfinished is not None:
+        _let_finish(unfinished, deadline)
     return summarize_job(outcome, quality, names, check)

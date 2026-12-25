@@ -75,17 +75,6 @@ def _url(receiver: CallbackReceiver) -> str:
     return f"{receiver.url}/api/v1/jobs/{_TOKEN}/status?key={_TOKEN}"
 
 
-def _from_the_worker(receiver: CallbackReceiver) -> list[Any]:
-    """Give the worker's callbacks, checking the API's ``queued`` one apart.
-
-    The two processes send on their own, so ``queued`` may arrive after the
-    worker's first callbacks (ADR-012).
-    """
-    queued = [call for call in receiver.calls if call.body["state"] == "queued"]
-    assert [call.body["progress_pct"] for call in queued] == [0]
-    return [call for call in receiver.calls if call.body["state"] != "queued"]
-
-
 async def _stale_record(
     job_env: JobEnv, receiver: CallbackReceiver, status: str
 ) -> str:
@@ -142,7 +131,7 @@ async def test_every_state_change_is_called_back_in_order(
         ).json()
 
     assert status["status"] == "completed", status
-    from_worker = _from_the_worker(receiver)
+    from_worker = receiver.from_the_worker()
     assert [call.body["state"] for call in from_worker] == [
         "conditioning",
         "transcribing",
@@ -180,7 +169,7 @@ async def test_a_failed_job_is_called_back_with_the_contracts_code(
         job_id = await submit(client, speech, callback_url=_url(receiver))
         await job_env.run_worker()
 
-    from_worker = _from_the_worker(receiver)
+    from_worker = receiver.from_the_worker()
     last = from_worker[-1].body
     assert [call.body["state"] for call in from_worker] == [
         "conditioning",

@@ -26,7 +26,7 @@ from audio_processor.cli import cli
 from audio_processor.core.artifact_store import ARTIFACT_CONTENT_TYPES
 from audio_processor.core.config import settings
 from audio_processor.core.exceptions import ValidationError
-from audio_processor.jobs import local
+from audio_processor.jobs import local, pipeline
 from tests.fake_vendor import KEY
 from tests.integration.job_env import require_media_tools
 
@@ -85,32 +85,37 @@ def _vendors(vendor: FakeVendor) -> list[str]:
     return [request.vendor for request in vendor.requests]
 
 
-def test_the_installed_command_needs_no_redis_and_pays_once(
-    speech: Path, out: Path, tmp_path: Path, vendor: FakeVendor, work_dir: Path
-) -> None:
+def _installed(
+    source: Path, out: Path, vendor: FakeVendor, *options: str, **environment: str
+) -> subprocess.CompletedProcess[str]:
     program = shutil.which("audio_processor", path=str(Path(sys.executable).parent))
     assert program is not None
-    environment = {
-        "PATH": os.environ["PATH"],
-        "HOME": str(tmp_path),
-        "DEEPGRAM_API_KEY": KEY,
-        "DEEPGRAM_BASE_URL": vendor.url,
-        "AUDIO_TEMP_DIR": str(work_dir),
-        "REDIS_URL": f"redis://127.0.0.1:{_closed_port()}/0",
-    }
+    return subprocess.run(  # noqa: S603 - the installed command
+        [program, "process", str(source), "-o", str(out), *options],
+        check=False,
+        capture_output=True,
+        text=True,
+        env={
+            "PATH": os.environ["PATH"],
+            "HOME": str(out.parent),
+            "DEEPGRAM_API_KEY": KEY,
+            "DEEPGRAM_BASE_URL": vendor.url,
+            "AUDIO_TEMP_DIR": settings.audio_temp_dir,
+            "REDIS_URL": f"redis://127.0.0.1:{_closed_port()}/0",
+            **environment,
+        },
+        cwd=out.parent,
+        timeout=120,
+    )
 
-    def run() -> subprocess.CompletedProcess[str]:
-        return subprocess.run(  # noqa: S603 - the installed command
-            [program, "process", str(speech), "-o", str(out)],
-            check=False,
-            capture_output=True,
-            text=True,
-            env=environment,
-            cwd=tmp_path,
-            timeout=120,
-        )
 
-    first, second = run(), run()
+def test_the_installed_command_needs_no_redis_and_pays_once(
+    speech: Path, out: Path, vendor: FakeVendor, work_dir: Path
+) -> None:
+    assert settings.audio_temp_dir == str(work_dir)
+
+    first = _installed(speech, out, vendor)
+    second = _installed(speech, out, vendor)
 
     assert first.returncode == 0, first.stderr
     assert second.returncode == 0, second.stderr
@@ -230,6 +235,82 @@ def test_a_second_vendor_that_trickles_does_not_hold_back_the_transcript(
     assert result.exit_code == 3, result.output
     assert "Cross-check not done [ASR_TIMEOUT]" in result.stderr
     assert (out / "transcript.txt").read_text()
+    assert _vendors(vendor) == ["deepgram", "elevenlabs"]
+
+
+def test_the_command_ends_without_waiting_for_a_trickling_vendor(
+    speech: Path, out: Path, vendor: FakeVendor
+) -> None:
+    # In a process of its own: a thread that is waited for at exit would show.
+    assert _process(speech, out).exit_code == 0
+    vendor.trickle_seconds = 40
+    started = time.monotonic()
+
+    result = _installed(
+        speech,
+        out,
+        vendor,
+        "--cross-check",
+        ELEVENLABS_API_KEY=KEY,
+        ELEVENLABS_BASE_URL=vendor.url,
+        JOB_TIMEOUT_SECONDS="8",
+    )
+
+    assert time.monotonic() - started < 30
+    assert result.returncode == 3, result.stderr
+    assert "Cross-check not done [ASR_TIMEOUT]" in result.stderr
+
+
+def test_an_answer_that_ends_after_the_files_are_written_is_kept(
+    speech: Path, out: Path, vendor: FakeVendor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Most of the time limit is kept back, so the second vendor's share ends
+    # well before the job's time does.
+    assert _process(speech, out).exit_code == 0
+    monkeypatch.setattr(pipeline, "_WRITE_RESERVE_SHARE", 0.7)
+    monkeypatch.setattr(settings, "job_timeout_seconds", 20)
+    vendor.trickle_seconds = 9
+
+    late = _process(speech, out, "--cross-check")
+
+    # Looked at as soon as the command returns: the process would end here.
+    assert list((out / "raw").glob("elevenlabs.*.meta.json"))
+    assert not (out / "raw" / "elevenlabs.call-started.json").exists()
+    assert late.exit_code == 3, late.output
+    assert "Cross-check not done [ASR_TIMEOUT]" in late.stderr
+    vendor.trickle_seconds = 0
+    again = _process(speech, out, "--cross-check")
+    assert again.exit_code == 0, again.output
+    assert _vendors(vendor) == ["deepgram", "elevenlabs"]
+
+
+def test_a_cross_check_that_may_have_been_billed_says_how_to_go_on(
+    speech: Path, out: Path, vendor: FakeVendor
+) -> None:
+    vendor.statuses = [200, 504]
+
+    first = _process(speech, out, "--cross-check")
+    second = _process(speech, out, "--cross-check")
+
+    assert first.exit_code == 3, first.output
+    assert second.exit_code == 3, second.output
+    assert "Cross-check not done [OUTCOME_UNKNOWN]" in second.stderr
+    assert "call-started.json" in second.stderr
+    assert _vendors(vendor) == ["deepgram", "elevenlabs"]
+
+
+def test_a_paid_comparison_is_not_dropped_when_the_second_key_is_gone(
+    speech: Path, out: Path, vendor: FakeVendor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert _process(speech, out, "--cross-check").exit_code == 0
+    report = (out / "review.json").read_text()
+    monkeypatch.setattr(settings, "elevenlabs_api_key", None)
+
+    result = _process(speech, out, "--cross-check")
+
+    assert result.exit_code == 1, result.output
+    assert "Error [ASR_NOT_CONFIGURED]" in result.stderr
+    assert (out / "review.json").read_text() == report
     assert _vendors(vendor) == ["deepgram", "elevenlabs"]
 
 

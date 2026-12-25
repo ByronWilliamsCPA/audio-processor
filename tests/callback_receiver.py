@@ -87,6 +87,16 @@ class CallbackReceiver:
         """The ``state`` of each callback, in the order received."""
         return [call.body["state"] for call in self.calls]
 
+    def from_the_worker(self) -> list[Call]:
+        """The worker's callbacks, checking the API's ``queued`` one apart.
+
+        The two processes send on their own, so ``queued`` may arrive after
+        the worker's first callbacks (ADR-012).
+        """
+        queued = [call for call in self.calls if call.body["state"] == "queued"]
+        assert [call.body["progress_pct"] for call in queued] == [0]
+        return [call for call in self.calls if call.body["state"] != "queued"]
+
     def answer(self, handler: BaseHTTPRequestHandler) -> None:
         """Read one request and reply to it.
 

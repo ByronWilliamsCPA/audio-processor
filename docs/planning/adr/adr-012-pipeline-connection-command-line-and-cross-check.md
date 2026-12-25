@@ -120,6 +120,10 @@ of a job's folder.
 - `raw/run.json` records the recording's SHA-256, the vendor, language, key terms and summary option, and is written
   before anything is sent.
 - A rerun that matches it sends nothing. Adding `--cross-check` pays the second vendor only.
+- Without the second key, a rerun still writes a saved first answer. If a second answer is saved too it is refused,
+  so that new files do not drop a comparison that was paid for.
+- When the second vendor's share of the time runs out, the files are written and the command then waits for the rest
+  of the job's time limit, so that an answer that was paid for is still saved. The same command again uses it.
 - Another recording or other options are refused, as is a directory with output files or vendor responses that no
   `run.json` accounts for. Nothing is overwritten by a transcript of something else, and nothing is paid without the
   user choosing a new directory.

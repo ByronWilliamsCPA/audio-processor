@@ -228,8 +228,7 @@ async def test_the_callbacks_are_those_of_any_job(
     finally:
         receiver.close()
 
-    assert receiver.states() == [
-        "queued",
+    assert [call.body["state"] for call in receiver.from_the_worker()] == [
         "conditioning",
         "transcribing",
         "assembling",
