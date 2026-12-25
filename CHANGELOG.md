@@ -40,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking**: a `callback_url` is refused with 422 unless its host is allowed. It was accepted and never called
 - Audio is prepared as 16 kHz mono FLAC that keeps the source timeline
 - ci: the four required gate jobs hold no token permissions, and none blocks network access any more. In block mode
   a gate job could drop the runner's own connection to GitHub, pass every step and never report. An earlier change
@@ -119,6 +120,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not silently re-enable a job that cannot succeed.
 
 ### Added
+- `audio_processor process FILE -o DIR` runs the pipeline on one local file, with no Redis, API or worker, and reuses
+  the saved vendor responses on a rerun
+- `cross_check=true` on `/process` also asks the second speech vendor for the words and lists where the two differ in
+  `review.json`. It is billed twice. If the second vendor fails, the job still completes and says so
+- Status callbacks: each state change is POSTed to a `callback_url` whose host is in `CALLBACK_ALLOWED_HOSTS`, with
+  `CALLBACK_SECRET` in `X-Callback-Secret`. Delivery is best effort; the status endpoint stays the record of a job
+- `/process` accepts `document_id` and `trace_id`, returns them with status and results, and writes them into
+  `TranscriptMetadata.json`
 - `scripts/compose_e2e.py`, which finishes jobs through both compose stacks against a fake vendor, and a test that keeps
   `.env.example`, the compose files, the Dockerfile and the settings in step
 - A vendor-neutral speech-to-text layer for Deepgram Nova-3 and ElevenLabs Scribe over plain HTTP. Each vendor
