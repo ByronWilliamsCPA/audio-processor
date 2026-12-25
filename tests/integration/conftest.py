@@ -57,9 +57,12 @@ def make_media(tmp_path: Path, ffmpeg: Callable[..., bytes]) -> Callable[..., Pa
     return make
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 def work_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     """Provide the service temp directory and fail if a test leaves files in it.
+
+    Autouse, so that every test in this folder gets the leftover check without
+    asking for it (tests/CLAUDE.md, resource invariants).
 
     Args:
         tmp_path (Path): Test directory.
