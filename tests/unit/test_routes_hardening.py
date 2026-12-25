@@ -83,7 +83,7 @@ class TestTempFileCleanup:
         with patch("audio_processor.api.routes.AudioConverter") as mock_cls:
             mock = MagicMock()
             mock.validate_file.side_effect = ValidationError(
-                "bad", field="file", value="x.xyz"
+                "bad", field="file", value="x.xyz", error_code="INVALID_FILE_TYPE"
             )
             mock_cls.return_value = mock
 
@@ -121,6 +121,32 @@ class TestAuthEnforcement:
         )
         assert response.status_code == 404
 
+    def test_a_key_that_is_not_ascii_is_refused_not_a_crash(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(settings, "auth_required", True)
+        monkeypatch.setattr(settings, "api_keys", SecretStr("secret"))
+        response = client.get(
+            f"/api/v1/status/{uuid.uuid4()}",
+            headers={"X-API-Key": "cl\u00e9".encode("latin-1")},
+        )
+        assert response.status_code == 401
+        assert response.json()["error_code"] == "UNAUTHORIZED"
+
+    def test_an_upload_without_a_key_is_refused_by_the_guard(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setattr(settings, "audio_temp_dir", str(tmp_path))
+        monkeypatch.setattr(settings, "auth_required", True)
+        monkeypatch.setattr(settings, "api_keys", SecretStr("secret"))
+        response = client.post(
+            "/api/v1/process", files={"file": ("x.wav", b"data", "audio/wav")}
+        )
+        assert response.status_code == 401
+        assert response.json()["error_code"] == "UNAUTHORIZED"
+        assert response.headers["www-authenticate"] == "API-Key"
+        assert list(tmp_path.iterdir()) == []
+
 
 def _fake_request(pool: object | None = None) -> object:
     """Build a stand-in request whose app.state carries an ARQ pool."""
@@ -137,7 +163,7 @@ class TestMaybeEnqueue:
         from audio_processor.api.routes import _maybe_enqueue
 
         monkeypatch.setattr(settings, "enqueue_enabled", False)
-        await _maybe_enqueue(_fake_request(), "j1", {})  # pyright: ignore[reportArgumentType]
+        await _maybe_enqueue(_fake_request(), "j1")  # pyright: ignore[reportArgumentType]
 
     @pytest.mark.asyncio
     async def test_raises_when_enabled_without_pool(
@@ -148,29 +174,30 @@ class TestMaybeEnqueue:
 
         monkeypatch.setattr(settings, "enqueue_enabled", True)
         with pytest.raises(HTTPException) as exc:
-            await _maybe_enqueue(_fake_request(pool=None), "j1", {})  # pyright: ignore[reportArgumentType]
+            await _maybe_enqueue(_fake_request(pool=None), "j1")  # pyright: ignore[reportArgumentType]
         assert exc.value.status_code == 500
 
     @pytest.mark.asyncio
     async def test_enqueues_when_enabled_with_pool(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """With a pool, the worker task is enqueued with the record."""
+        """With a pool, the job is queued under its own id, without the record."""
         from audio_processor.api.routes import _maybe_enqueue
 
         monkeypatch.setattr(settings, "enqueue_enabled", True)
         pool = object()
         captured: dict[str, object] = {}
 
-        async def fake_enqueue(p: object, name: str, *args: object) -> str:
-            captured["pool"] = p
-            captured["name"] = name
-            captured["args"] = args
-            return "job-id"
+        async def fake_enqueue(
+            p: object, name: str, *args: object, **kwargs: object
+        ) -> str:
+            captured.update(pool=p, name=name, args=args, kwargs=kwargs)
+            return "j1"
 
-        monkeypatch.setattr("audio_processor.jobs.worker.enqueue_task", fake_enqueue)
-        await _maybe_enqueue(_fake_request(pool=pool), "j1", {"input": {}})  # pyright: ignore[reportArgumentType]
+        monkeypatch.setattr("audio_processor.api.routes.enqueue_task", fake_enqueue)
+        await _maybe_enqueue(_fake_request(pool=pool), "j1")  # pyright: ignore[reportArgumentType]
 
         assert captured["pool"] is pool
         assert captured["name"] == "process_audio_job"
-        assert captured["args"] == ("j1", {"input": {}})
+        assert captured["args"] == ("j1",)
+        assert captured["kwargs"] == {"_job_id": "j1"}

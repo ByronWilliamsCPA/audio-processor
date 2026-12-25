@@ -42,16 +42,14 @@ def reset_rate_limits() -> None:
     _RATE_WINDOWS.clear()
 
 
-async def require_api_key(
-    x_api_key: Annotated[str | None, Header(alias=API_KEY_HEADER)] = None,
-) -> None:
-    """Authenticate a request via the ``X-API-Key`` header.
+def check_api_key(x_api_key: str | None) -> None:
+    """Refuse a request whose key is not one of the configured keys.
 
     No-op when ``auth_required`` is false. When enabled, the supplied key is
     compared in constant time against the configured set.
 
     Args:
-        x_api_key (Annotated[str | None, Header(alias=API_KEY_HEADER)]): Value of the ``X-API-Key`` request header, if present.
+        x_api_key (str | None): Value of the ``X-API-Key`` request header.
 
     Raises:
         HTTPException: 500 if auth is required but no keys are configured;
@@ -71,8 +69,11 @@ async def require_api_key(
     # response timing, how many candidate keys were checked before a match.
     matched = False
     if x_api_key is not None:
+        # Compared as bytes: compare_digest refuses text that is not ASCII, and
+        # a header may hold any byte.
+        supplied = x_api_key.encode()
         for key in keys:
-            if hmac.compare_digest(x_api_key, key):
+            if hmac.compare_digest(supplied, key.encode()):
                 matched = True
 
     if not matched:
@@ -81,6 +82,21 @@ async def require_api_key(
             detail="Invalid or missing API key",
             headers={"WWW-Authenticate": "API-Key"},
         )
+
+
+async def require_api_key(
+    x_api_key: Annotated[str | None, Header(alias=API_KEY_HEADER)] = None,
+) -> None:
+    """Authenticate a request via the ``X-API-Key`` header.
+
+    Args:
+        x_api_key (Annotated[str | None, Header(alias=API_KEY_HEADER)]): Value of the ``X-API-Key`` request header, if present.
+
+    Raises:
+        HTTPException: 500 if auth is required but no keys are configured;
+            401 if the key is missing or invalid.
+    """
+    check_api_key(x_api_key)
 
 
 def _client_identifier(request: Request, x_api_key: str | None) -> str:

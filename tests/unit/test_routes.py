@@ -1,18 +1,38 @@
-"""Unit tests for audio processing API routes."""
+"""Unit tests for audio processing API routes.
+
+FFprobe is replaced by a stand-in with the converter's signature; the job store,
+the output files and the request handling are real.
+"""
 
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
-from unittest.mock import MagicMock, patch
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+from unittest.mock import create_autospec
 
 import pytest
 from fastapi.testclient import TestClient
 
-from audio_processor.api import app
-from audio_processor.api.routes import _get_job_store
-from audio_processor.core.models import JobStatus
-from audio_processor.services.audio_converter import AudioInfo
+from audio_processor.api import app, routes
+from audio_processor.api.routes import ARTIFACT_KEYS, _get_job_store
+from audio_processor.api.upload_guard import MULTIPART_OVERHEAD_BYTES
+from audio_processor.core.artifact_store import ARTIFACT_CONTENT_TYPES, ArtifactStore
+from audio_processor.core.config import settings
+from audio_processor.core.exceptions import ValidationError
+from audio_processor.core.models import (
+    AudioQualityMetrics,
+    JobResult,
+    JobStatus,
+    JobTranscription,
+    QualityLevel,
+)
+from audio_processor.services.audio_converter import AudioConverter, AudioInfo
+
+if TYPE_CHECKING:
+    from unittest.mock import NonCallableMagicMock
 
 
 @pytest.fixture
@@ -22,16 +42,23 @@ def client() -> TestClient:
 
 
 @pytest.fixture(autouse=True)
-def clear_job_store() -> None:
-    """Clear the in-memory job store between tests."""
-    store = _get_job_store()
-    store.clear()
+def isolate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give each test an empty store and its own directories."""
+    _get_job_store().clear()
+    monkeypatch.setattr(settings, "audio_temp_dir", str(tmp_path / "temp"))
+    monkeypatch.setattr(settings, "artifact_dir", str(tmp_path / "artifacts"))
+
+
+def _uploads() -> list[str]:
+    directory = Path(settings.audio_temp_dir)
+    return sorted(p.name for p in directory.iterdir()) if directory.exists() else []
 
 
 @pytest.fixture
-def fake_audio_info() -> AudioInfo:
-    """Return a fake AudioInfo for tests that don't need real FFprobe."""
-    return AudioInfo(
+def converter(monkeypatch: pytest.MonkeyPatch) -> NonCallableMagicMock:
+    """Stand in for the FFprobe check, keeping the converter's signature."""
+    double = create_autospec(AudioConverter, instance=True)
+    double.validate_file.return_value = AudioInfo(
         duration_seconds=120.0,
         sample_rate=44100,
         channels=2,
@@ -40,148 +67,197 @@ def fake_audio_info() -> AudioInfo:
         format_name="wav",
         is_video=False,
     )
+    monkeypatch.setattr(routes, "AudioConverter", lambda: double)
+    return double
+
+
+def _records() -> list[dict[str, Any]]:
+    return list(_get_job_store()._jobs.values())
+
+
+def _upload(client: TestClient, name: str = "test.wav", **data: Any) -> Any:
+    return client.post(
+        "/api/v1/process",
+        files={"file": (name, b"RIFF\x00\x00\x00\x00WAVEfmt ", "audio/wav")},
+        data=data,
+    )
+
+
+def _record(status: JobStatus, **fields: Any) -> str:
+    job_id = str(uuid.uuid4())
+    now = datetime.now(UTC).isoformat()
+    _get_job_store()[job_id] = {
+        "id": job_id,
+        "status": status.value,
+        "input": {},
+        "created_at": now,
+        "updated_at": now,
+        **fields,
+    }
+    return job_id
+
+
+def _job_result(*artifacts: str) -> dict[str, Any]:
+    return JobResult(
+        transcription=JobTranscription(
+            provider="deepgram",
+            model="nova-3",
+            language="en",
+            word_count=200,
+            speaker_count=2,
+            duration_seconds=120.5,
+            duration_ms=120500,
+            cost_usd=Decimal("0.0155"),
+            vendor_requests=1,
+            reused_saved_response=False,
+        ),
+        quality=AudioQualityMetrics(
+            snr_db=20.0,
+            silence_ratio=0.1,
+            clipping_ratio=0.0,
+            peak_amplitude=0.8,
+            rms_level_db=-18.0,
+            duration_seconds=120.5,
+            sample_rate=16000,
+            channels=1,
+            quality_score=0.9,
+            quality_level=QualityLevel.GOOD,
+        ),
+        artifacts=artifacts,
+    ).model_dump(mode="json")
 
 
 @pytest.fixture
 def queued_job_id() -> str:
-    """Inject a pre-queued job into the store and return its ID."""
-    job_id = str(uuid.uuid4())
-    store = _get_job_store()
-    store[job_id] = {
-        "id": job_id,
-        "status": JobStatus.QUEUED.value,
-        "input": {},
-        "progress": None,
-        "result": None,
-        "error": None,
-        "created_at": datetime.now(UTC).isoformat(),
-        "completed_at": None,
-        "audio_info": {},
-    }
-    return job_id
+    """Inject a queued job into the store."""
+    return _record(JobStatus.QUEUED)
 
 
 @pytest.fixture
 def completed_job_id() -> str:
-    """Inject a completed job with result and artifacts into the store."""
-    job_id = str(uuid.uuid4())
-    store = _get_job_store()
-    store[job_id] = {
-        "id": job_id,
-        "status": JobStatus.COMPLETED.value,
-        "input": {},
-        "progress": None,
-        "result": {
-            "language": "en",
-            "word_count": 200,
-            "speaker_count": 2,
-            "duration_ms": 120000,
-            "quality": {"quality_level": "good"},
-        },
-        "error": None,
-        "created_at": datetime.now(UTC).isoformat(),
-        "completed_at": datetime.now(UTC).isoformat(),
-        "artifacts": {
-            "docling_dom.json": b'{"type":"doc"}',
-            "transcript.txt": b"Hello world",
-        },
-    }
+    """Inject a completed job and write two of its output files."""
+    job_id = _record(
+        JobStatus.COMPLETED,
+        completed_at=datetime.now(UTC).isoformat(),
+        result=_job_result("docling_dom.json", "transcript.txt", "transcript.srt"),
+    )
+    ArtifactStore(Path(settings.artifact_dir)).write(
+        job_id, {"docling_dom.json": '{"type":"doc"}', "transcript.txt": "Hello"}
+    )
     return job_id
 
 
+@pytest.mark.usefixtures("converter")
 class TestProcessAudioRoute:
     """Tests for POST /api/v1/process."""
 
     def test_returns_4xx_when_no_filename(self, client: TestClient) -> None:
-        """Uploading a file with an empty filename should be rejected.
-
-        FastAPI intercepts an empty filename at form validation (422), before
-        our 400 guard runs -- the exact status depends on how the framework
-        parses the multipart header.
-        """
+        """Uploading a file with an empty filename should be rejected."""
         response = client.post(
             "/api/v1/process",
             files={"file": ("", b"fake content", "audio/wav")},
         )
         assert response.status_code in (400, 422)
+        assert response.json()["error_code"] == "INVALID_REQUEST"
 
-    def test_returns_413_when_file_too_large(self, client: TestClient) -> None:
-        """Request with content-length exceeding the limit should return 413."""
-        from audio_processor.core.config import settings
-
-        oversized = settings.max_file_size_bytes + 1
+    def test_returns_413_when_the_declared_size_is_over_the_limit(
+        self, client: TestClient
+    ) -> None:
+        oversized = settings.max_file_size_bytes + MULTIPART_OVERHEAD_BYTES + 1
         response = client.post(
             "/api/v1/process",
             files={"file": ("test.wav", b"fake content", "audio/wav")},
             headers={"content-length": str(oversized)},
         )
         assert response.status_code == 413
+        assert response.json()["error_code"] == "FILE_TOO_LARGE"
+        assert _uploads() == []
 
-    def test_returns_400_when_file_fails_validation(self, client: TestClient) -> None:
-        """Uploading a file that fails audio validation should return 400."""
-        from audio_processor.core.exceptions import ValidationError
-
-        with patch("audio_processor.api.routes.AudioConverter") as mock_converter_cls:
-            mock_converter = MagicMock()
-            mock_converter.validate_file.side_effect = ValidationError(
-                "Unsupported format",
-                field="file",
-                value="test.xyz",
-            )
-            mock_converter_cls.return_value = mock_converter
-
-            response = client.post(
-                "/api/v1/process",
-                files={"file": ("test.xyz", b"not audio", "application/octet-stream")},
-            )
-
-        assert response.status_code == 400
-
-    def test_returns_202_and_job_id_for_valid_file(
+    @pytest.mark.parametrize(
+        ("code", "status"),
+        [
+            ("INVALID_FILE_TYPE", 400),
+            ("FILE_TOO_SHORT", 422),
+            ("FILE_TOO_LARGE", 413),
+        ],
+    )
+    def test_a_refused_file_has_its_code_and_is_deleted(
         self,
         client: TestClient,
-        fake_audio_info: AudioInfo,
+        converter: NonCallableMagicMock,
+        code: str,
+        status: int,
     ) -> None:
-        """Valid audio upload should be accepted with 202 and a job_id."""
-        with patch("audio_processor.api.routes.AudioConverter") as mock_converter_cls:
-            mock_converter = MagicMock()
-            mock_converter.validate_file.return_value = fake_audio_info
-            mock_converter_cls.return_value = mock_converter
+        converter.validate_file.side_effect = ValidationError(
+            "Refused: /srv/private/upload", field="file", error_code=code
+        )
 
-            response = client.post(
-                "/api/v1/process",
-                files={
-                    "file": ("test.wav", b"RIFF\x00\x00\x00\x00WAVEfmt ", "audio/wav")
-                },
-                data={"enable_diarization": "true", "language": "en"},
-            )
+        response = _upload(client)
 
-        assert response.status_code == 202
-        body = response.json()
-        assert "job_id" in body
-        assert body["status"] == JobStatus.QUEUED.value
-        assert "status_url" in body
+        assert response.status_code == status
+        assert response.json() == {"detail": "Refused: [path]", "error_code": code}
+        assert _uploads() == []
+        assert _records() == []
 
-    def test_stores_job_in_store_after_valid_upload(
-        self,
-        client: TestClient,
-        fake_audio_info: AudioInfo,
+    def test_stores_the_resolved_options_and_the_upload(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A successful upload should persist the job in the job store."""
-        with patch("audio_processor.api.routes.AudioConverter") as mock_converter_cls:
-            mock_converter = MagicMock()
-            mock_converter.validate_file.return_value = fake_audio_info
-            mock_converter_cls.return_value = mock_converter
+        monkeypatch.setattr(settings, "asr_keyterms", "Hortense")
 
-            response = client.post(
-                "/api/v1/process",
-                files={"file": ("audio.mp3", b"ID3\x00", "audio/mpeg")},
-            )
+        response = _upload(client, callback_url="https://example.org/done")
 
         assert response.status_code == 202
         job_id = response.json()["job_id"]
-        store = _get_job_store()
-        assert str(job_id) in store
+        assert response.json()["status"] == "queued"
+        assert response.json()["status_url"].endswith(f"/api/v1/status/{job_id}")
+        record = _get_job_store()[job_id]
+        options = record["input"]
+        assert options["enable_diarization"] is True
+        assert options["enable_summarization"] is False
+        assert options["language"] == "en"
+        assert options["provider"] == "deepgram"
+        assert options["keyterms"] == ["Hortense"]
+        assert options["callback_url"] == "https://example.org/done"
+        assert _uploads() == [f"{job_id}.input.wav"]
+        stored = Path(options["file_path"])
+        assert stored.read_bytes().startswith(b"RIFF")
+        assert stored.stat().st_mode & 0o777 == 0o600
+
+    def test_takes_the_options_of_the_request(self, client: TestClient) -> None:
+        response = _upload(
+            client,
+            enable_diarization="false",
+            enable_summarization="true",
+            language="pt-BR",
+            provider="ElevenLabs",
+            keyterms=["Ana Lima, Docling", "docling"],
+        )
+
+        options = _get_job_store()[response.json()["job_id"]]["input"]
+        assert options["enable_diarization"] is False
+        assert options["enable_summarization"] is True
+        assert options["language"] == "pt-BR"
+        assert options["provider"] == "elevenlabs"
+        assert options["keyterms"] == ["Ana Lima", "Docling"]
+
+    @pytest.mark.parametrize(
+        "data",
+        [
+            {"keyterms": "x" * 51},
+            {"keyterms": "one two three four five six"},
+            {"provider": "whisper"},
+            {"language": "english language"},
+        ],
+    )
+    def test_bad_options_are_refused_before_anything_is_kept(
+        self, client: TestClient, data: dict[str, str]
+    ) -> None:
+        response = _upload(client, **data)
+
+        assert response.status_code == 422
+        assert response.json()["error_code"] == "INVALID_REQUEST"
+        assert _uploads() == []
+        assert _records() == []
 
     @pytest.mark.parametrize(
         ("name", "suffix"),
@@ -194,209 +270,223 @@ class TestProcessAudioRoute:
     def test_stored_copy_keeps_only_an_accepted_extension(
         self,
         client: TestClient,
-        fake_audio_info: AudioInfo,
+        converter: NonCallableMagicMock,
         name: str,
         suffix: str,
     ) -> None:
         """The client's file name cannot choose how the upload is read."""
-        with patch("audio_processor.api.routes.AudioConverter") as mock_converter_cls:
-            mock_converter = MagicMock()
-            mock_converter.validate_file.return_value = fake_audio_info
-            mock_converter_cls.return_value = mock_converter
-
-            response = client.post(
-                "/api/v1/process",
-                files={"file": (name, b"data", "audio/wav")},
-            )
+        response = _upload(client, name)
 
         assert response.status_code == 202
-        assert mock_converter.validate_file.call_args.args[0].suffix == suffix
+        probed = converter.validate_file.call_args.args[0]
+        assert probed.name == f"{response.json()['job_id']}.input{suffix}"
 
-    def test_returns_500_on_unexpected_error(self, client: TestClient) -> None:
-        """An unexpected error in processing should return 500."""
-        with patch("audio_processor.api.routes.AudioConverter") as mock_converter_cls:
-            mock_converter_cls.side_effect = RuntimeError("disk full")
+    def test_returns_500_on_unexpected_error(
+        self, client: TestClient, converter: NonCallableMagicMock
+    ) -> None:
+        converter.validate_file.side_effect = RuntimeError("disk full at /srv/x")
 
-            response = client.post(
-                "/api/v1/process",
-                files={"file": ("test.wav", b"data", "audio/wav")},
-            )
+        response = _upload(client)
 
         assert response.status_code == 500
+        assert response.json() == {
+            "detail": "Failed to process audio upload",
+            "error_code": "INTERNAL_ERROR",
+        }
+        assert _uploads() == []
+
+    def test_a_job_that_cannot_be_queued_is_failed_and_its_upload_deleted(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(settings, "enqueue_enabled", True)
+
+        response = _upload(client)
+
+        assert response.status_code == 500
+        assert response.json()["error_code"] == "INTERNAL_ERROR"
+        (record,) = _records()
+        assert record["status"] == "failed"
+        assert record["error_code"] == "INTERNAL_ERROR"
+        assert _uploads() == []
 
 
 class TestGetJobStatusRoute:
     """Tests for GET /api/v1/status/{job_id}."""
 
     def test_returns_404_for_unknown_job(self, client: TestClient) -> None:
-        """Status check for a non-existent job should return 404."""
         response = client.get(f"/api/v1/status/{uuid.uuid4()}")
         assert response.status_code == 404
+        assert response.json()["error_code"] == "NOT_FOUND"
 
     def test_returns_status_for_queued_job(
         self, client: TestClient, queued_job_id: str
     ) -> None:
-        """Status for a queued job should return QUEUED with no result_url."""
         response = client.get(f"/api/v1/status/{queued_job_id}")
         assert response.status_code == 200
         body = response.json()
         assert body["status"] == JobStatus.QUEUED.value
         assert body["result_url"] is None
+        assert body["error_code"] is None
 
     def test_returns_result_url_for_completed_job(
         self, client: TestClient, completed_job_id: str
     ) -> None:
-        """Status for a completed job should include a result_url."""
         response = client.get(f"/api/v1/status/{completed_job_id}")
         assert response.status_code == 200
         body = response.json()
         assert body["status"] == JobStatus.COMPLETED.value
-        assert body["result_url"] is not None
-        assert completed_job_id in body["result_url"]
+        assert body["result_url"].endswith(f"/api/v1/results/{completed_job_id}")
 
-    def test_returns_progress_when_present(self, client: TestClient) -> None:
-        """When progress data is stored, it should be returned in the response."""
-        job_id = str(uuid.uuid4())
-        store = _get_job_store()
-        store[job_id] = {
-            "status": JobStatus.TRANSCRIBING.value,
-            "progress": {
+    def test_returns_the_stored_progress(self, client: TestClient) -> None:
+        written = datetime.now(UTC) - timedelta(minutes=2)
+        job_id = _record(
+            JobStatus.TRANSCRIBING,
+            attempt=2,
+            max_attempts=3,
+            progress={
                 "stage": "transcribing",
                 "percent_complete": 50,
                 "message": "Halfway there",
-                "started_at": datetime.now(UTC).isoformat(),
+                "started_at": written.isoformat(),
+                "updated_at": written.isoformat(),
             },
-            "result": None,
-            "error": None,
-            "created_at": datetime.now(UTC).isoformat(),
-            "completed_at": None,
-        }
+        )
 
-        response = client.get(f"/api/v1/status/{job_id}")
-        assert response.status_code == 200
-        body = response.json()
-        assert body["progress"] is not None
+        body = client.get(f"/api/v1/status/{job_id}").json()
+
         assert body["progress"]["stage"] == "transcribing"
         assert body["progress"]["percent_complete"] == 50
+        # When the job last moved, not when it was asked about.
+        assert datetime.fromisoformat(body["progress"]["updated_at"]) == written
+        assert (body["attempt"], body["max_attempts"]) == (2, 3)
 
-    def test_returns_error_field_when_job_failed(self, client: TestClient) -> None:
-        """A failed job status should include the error message."""
-        job_id = str(uuid.uuid4())
-        store = _get_job_store()
-        store[job_id] = {
-            "status": JobStatus.FAILED.value,
-            "progress": None,
-            "result": None,
-            "error": "FFmpeg not found",
-            "created_at": datetime.now(UTC).isoformat(),
-            "completed_at": datetime.now(UTC).isoformat(),
-        }
+    def test_returns_the_error_and_its_code(self, client: TestClient) -> None:
+        job_id = _record(JobStatus.FAILED, error="No speech", error_code="NO_SPEECH")
 
-        response = client.get(f"/api/v1/status/{job_id}")
-        assert response.status_code == 200
-        assert response.json()["error"] == "FFmpeg not found"
+        body = client.get(f"/api/v1/status/{job_id}").json()
+
+        assert (body["error"], body["error_code"]) == ("No speech", "NO_SPEECH")
+
+    def test_a_job_nothing_will_finish_is_reported_failed(
+        self, client: TestClient
+    ) -> None:
+        old = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
+        job_id = _record(JobStatus.PREPROCESSING, created_at=old, updated_at=old)
+
+        body = client.get(f"/api/v1/status/{job_id}").json()
+
+        assert body["status"] == "failed"
+        assert body["error_code"] == "INTERNAL_ERROR"
+        assert body["error"].startswith("job lost")
 
 
 class TestGetJobResultsRoute:
     """Tests for GET /api/v1/results/{job_id}."""
 
     def test_returns_404_for_unknown_job(self, client: TestClient) -> None:
-        """Results for a non-existent job should return 404."""
         response = client.get(f"/api/v1/results/{uuid.uuid4()}")
         assert response.status_code == 404
 
     def test_returns_400_when_job_not_completed(
         self, client: TestClient, queued_job_id: str
     ) -> None:
-        """Fetching results of a queued job should return 400."""
         response = client.get(f"/api/v1/results/{queued_job_id}")
         assert response.status_code == 400
         assert "not completed" in response.json()["detail"].lower()
+        assert response.json()["error_code"] == "NOT_COMPLETED"
 
-    def test_returns_404_when_no_result_stored(self, client: TestClient) -> None:
-        """A completed job with no result dict should return 404 on results."""
-        job_id = str(uuid.uuid4())
-        store = _get_job_store()
-        store[job_id] = {
-            "status": JobStatus.COMPLETED.value,
-            "result": None,
-            "created_at": datetime.now(UTC).isoformat(),
-            "completed_at": datetime.now(UTC).isoformat(),
-        }
+    def test_a_failed_job_answers_with_its_own_code(self, client: TestClient) -> None:
+        job_id = _record(
+            JobStatus.FAILED,
+            error="No deepgram API key is configured",
+            error_code="ASR_NOT_CONFIGURED",
+        )
 
         response = client.get(f"/api/v1/results/{job_id}")
+
+        assert response.status_code == 400
+        assert response.json()["error_code"] == "ASR_NOT_CONFIGURED"
+        assert "No deepgram API key" in response.json()["detail"]
+
+    def test_returns_404_when_no_result_stored(self, client: TestClient) -> None:
+        job_id = _record(JobStatus.COMPLETED)
+
+        response = client.get(f"/api/v1/results/{job_id}")
+
         assert response.status_code == 404
 
-    def test_returns_result_for_completed_job(
+    def test_returns_the_facts_of_a_completed_job(
         self, client: TestClient, completed_job_id: str
     ) -> None:
-        """Results for a completed job should include transcription and artifacts."""
         response = client.get(f"/api/v1/results/{completed_job_id}")
+
         assert response.status_code == 200
         body = response.json()
+        transcription = body["transcription"]
         assert body["job_id"] == completed_job_id
         assert body["status"] == JobStatus.COMPLETED.value
-        assert "artifacts" in body
-        assert "docling_dom.json" in body["artifacts"]["docling_dom"]
-        assert body["quality"] == {"quality_level": "good"}
+        assert transcription["word_count"] == 200
+        assert transcription["speaker_count"] == 2
+        assert transcription["duration_ms"] == 120500
+        assert transcription["cost_usd"] == "0.0155"
+        assert body["quality"]["quality_level"] == "good"
+        assert body["processing"]["completed_at"]
+        assert body["result"]["transcription"] == transcription
+        # Only files that exist are offered.
+        assert set(body["artifacts"]) == {"docling_dom", "transcript_txt"}
+        assert body["artifacts"]["docling_dom"].endswith("/docling_dom.json")
+
+    def test_every_output_file_has_a_key(self) -> None:
+        assert set(ARTIFACT_KEYS) == set(ARTIFACT_CONTENT_TYPES)
 
 
 class TestGetArtifactRoute:
     """Tests for GET /api/v1/artifacts/{job_id}/{artifact_name}."""
 
     def test_returns_404_for_unknown_job(self, client: TestClient) -> None:
-        """Artifact download for a non-existent job should return 404."""
         response = client.get(f"/api/v1/artifacts/{uuid.uuid4()}/transcript.txt")
         assert response.status_code == 404
 
     def test_returns_400_when_job_not_completed(
         self, client: TestClient, queued_job_id: str
     ) -> None:
-        """Artifact download for a queued job should return 400."""
         response = client.get(f"/api/v1/artifacts/{queued_job_id}/transcript.txt")
         assert response.status_code == 400
 
+    @pytest.mark.parametrize("name", ["unknown.pdf", "raw"])
     def test_returns_400_for_invalid_artifact_name(
-        self, client: TestClient, completed_job_id: str
+        self, client: TestClient, completed_job_id: str, name: str
     ) -> None:
-        """Requesting an unknown artifact name should return 400."""
-        response = client.get(f"/api/v1/artifacts/{completed_job_id}/unknown.pdf")
+        response = client.get(f"/api/v1/artifacts/{completed_job_id}/{name}")
         assert response.status_code == 400
-        assert "unknown.pdf" in response.json()["detail"]
-
-    def test_returns_404_when_no_artifacts_on_job(self, client: TestClient) -> None:
-        """A completed job with no artifacts dict should return 404."""
-        job_id = str(uuid.uuid4())
-        store = _get_job_store()
-        store[job_id] = {
-            "status": JobStatus.COMPLETED.value,
-            "artifacts": None,
-            "created_at": datetime.now(UTC).isoformat(),
-            "completed_at": datetime.now(UTC).isoformat(),
-        }
-
-        response = client.get(f"/api/v1/artifacts/{job_id}/transcript.txt")
-        assert response.status_code == 404
+        assert name in response.json()["detail"]
 
     def test_returns_404_when_specific_artifact_missing(
         self, client: TestClient, completed_job_id: str
     ) -> None:
-        """Requesting a valid artifact name that wasn't generated should return 404."""
         response = client.get(f"/api/v1/artifacts/{completed_job_id}/transcript.srt")
         assert response.status_code == 404
 
-    def test_returns_artifact_content_with_correct_type(
-        self, client: TestClient, completed_job_id: str
+    @pytest.mark.parametrize(
+        ("name", "content_type", "content"),
+        [
+            ("transcript.txt", "text/plain; charset=utf-8", "Hello"),
+            ("docling_dom.json", "application/json", '{"type":"doc"}'),
+        ],
+    )
+    def test_serves_the_file_from_disk(
+        self,
+        client: TestClient,
+        completed_job_id: str,
+        name: str,
+        content_type: str,
+        content: str,
     ) -> None:
-        """A present artifact should be returned with the correct content type."""
-        response = client.get(f"/api/v1/artifacts/{completed_job_id}/transcript.txt")
-        assert response.status_code == 200
-        assert "text/plain" in response.headers["content-type"]
+        response = client.get(f"/api/v1/artifacts/{completed_job_id}/{name}")
 
-    def test_returns_json_artifact_with_correct_type(
-        self, client: TestClient, completed_job_id: str
-    ) -> None:
-        """The Docling DOM artifact should be returned as application/json."""
-        response = client.get(f"/api/v1/artifacts/{completed_job_id}/docling_dom.json")
         assert response.status_code == 200
-        assert "application/json" in response.headers["content-type"]
+        assert response.headers["content-type"] == content_type
+        assert (
+            response.headers["content-disposition"] == f'attachment; filename="{name}"'
+        )
+        assert response.text == content
