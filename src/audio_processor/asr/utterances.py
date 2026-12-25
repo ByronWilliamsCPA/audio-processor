@@ -39,6 +39,8 @@ _OVERSHOOT_WARNING_SECONDS: Final = 0.5
 _SENTENCE_END: Final = re.compile(
     r"[.?!\u3002\uff1f\uff01\u2026][\"'\u201d\u2019)\]]*$"
 )
+# A language code with optional subtags, such as en, eng, en-US or zh-Hans.
+_LANGUAGE_CODE: Final = re.compile(r"[A-Za-z]{2,8}([-_][A-Za-z0-9]{1,8}){0,3}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,6 +216,24 @@ def finite_float(value: object) -> float | None:
     except OverflowError:
         return None
     return number if math.isfinite(number) else None
+
+
+def language_code(value: object) -> str | None:
+    """Accept a vendor's language code.
+
+    Args:
+        value (object): Decoded JSON value.
+
+    Returns:
+        str | None: The code, or None for anything that does not look like one.
+    """
+    # #EDGE: data-integrity: the language is copied into the output files as it
+    # is, unlike transcript text, so a lone surrogate or a control character
+    # there would fail a paid response while the files are written.
+    # #VERIFY: tests/unit/test_asr_hostile_values.py.
+    if not isinstance(value, str) or not _LANGUAGE_CODE.fullmatch(value):
+        return None
+    return value
 
 
 def clip_unit(value: float | None) -> float | None:

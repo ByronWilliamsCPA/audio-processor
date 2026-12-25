@@ -27,6 +27,7 @@ from audio_processor.asr.utterances import (
     as_mapping,
     assemble_result,
     finite_float,
+    language_code,
     load_payload,
 )
 from audio_processor.core.models import Word, speaker_id
@@ -271,8 +272,8 @@ class ElevenLabsProvider:
 
         language = request.language
         if not _language_code(language):
-            detected = payload.get("language_code")
-            if isinstance(detected, str) and detected:
+            detected = language_code(payload.get("language_code"))
+            if detected:
                 language = _TWO_LETTER_CODES.get(detected, detected)
         return assemble_result(
             transcript=transcript,
