@@ -143,6 +143,13 @@ def env_example() -> list[tuple[str, str, bool]]:
     return [(m[2], m[3], bool(m[1])) for m in matches if m]
 
 
+def dockerfile_instructions() -> list[str]:
+    """Each instruction of the Dockerfile on one line, without the comments."""
+    text = DOCKERFILE.read_text(encoding="utf-8")
+    kept = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
+    return "\n".join(kept).replace("\\\n", " ").splitlines()
+
+
 def strings(node: object) -> Iterator[str]:
     """Walk every string of a parsed compose file."""
     if isinstance(node, str):
@@ -400,8 +407,7 @@ def image_extras() -> set[str]:
 
     ``uv sync`` removes what it is not asked for, so the last one decides.
     """
-    text = DOCKERFILE.read_text(encoding="utf-8").replace("\\\n", " ")
-    syncs = [line for line in text.splitlines() if "uv sync" in line]
+    syncs = [line for line in dockerfile_instructions() if "uv sync" in line]
     return set(re.findall(r"--extra[ =](\S+)", syncs[-1]))
 
 
@@ -473,6 +479,18 @@ class TestImage:
 
         assert "--all-extras" not in dockerfile
         assert sorted(filter(ML_DISTRIBUTIONS.match, image_distributions())) == []
+
+    def test_code_is_readable_whatever_the_build_umask(self) -> None:
+        # COPY keeps the modes of the build host, so the runtime stage must not
+        # copy from the build context, and the builder must set the modes.
+        instructions = dockerfile_instructions()
+        stages = [i for i, line in enumerate(instructions) if line.startswith("FROM ")]
+        builder, runtime = instructions[: stages[-1]], instructions[stages[-1] :]
+        copies = [line for line in runtime if line.startswith(("COPY ", "ADD "))]
+
+        assert copies
+        assert [line for line in copies if "--from=" not in line] == []
+        assert any("chmod -R u=rwX,go=rX src " in line for line in builder)
 
     def test_installs_ffmpeg(self) -> None:
         dockerfile = DOCKERFILE.read_text(encoding="utf-8")

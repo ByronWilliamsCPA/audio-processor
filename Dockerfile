@@ -25,7 +25,12 @@ COPY pyproject.toml uv.lock README.md ./
 RUN uv sync --frozen --no-dev --extra audio --extra jobs --no-install-project
 
 COPY src ./src
-RUN uv sync --frozen --no-dev --extra audio --extra jobs
+# #EDGE: security: COPY keeps the file modes of the build host. With a umask of
+# 027 or 077 there, the service user could not read the code. The runtime stage
+# therefore takes the code from here, after the modes are set.
+# #VERIFY: tests/unit/test_deployment_config.py.
+RUN chmod -R u=rwX,go=rX src \
+    && uv sync --frozen --no-dev --extra audio --extra jobs
 
 # =============================================================================
 # Stage 2: runtime
@@ -91,7 +96,7 @@ RUN mkdir -p /app/temp /app/artifacts \
 WORKDIR /app
 
 COPY --from=builder /app/.venv /app/.venv
-COPY src ./src
+COPY --from=builder /app/src /app/src
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
