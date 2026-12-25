@@ -22,6 +22,7 @@ from typing import Final
 
 import numpy as np
 import soundfile as sf
+from numpy.lib.stride_tricks import sliding_window_view
 from numpy.typing import NDArray
 
 from audio_processor.core.config import settings
@@ -47,10 +48,13 @@ _SNR_HOPS_PER_FRAME: Final = 4
 _SNR_LIMITS_DB: Final = (-10.0, 60.0)
 
 # Silence is judged on 25 ms frames that overlap by half. A frame is silent
-# when it is 40 dB or more below the loud parts of the recording (the 99th
-# percentile, so one click does not set the level) or below -80 dBFS.
+# when it is 40 dB or more below the loud level of the recording or below
+# -80 dBFS. The loud level is one that is held for 5 frames in a row (75 ms,
+# so clicks do not count, however many there are), reached in 16 such places
+# or more. It does not depend on how much of the recording is speech.
 _SILENCE_FRAME_SECONDS: Final = 0.025
-_SILENCE_REFERENCE_PERCENTILE: Final = 99
+_SILENCE_SUSTAIN_FRAMES: Final = 5
+_SILENCE_REFERENCE_RANK: Final = 16
 _SILENCE_BELOW_REFERENCE_DB: Final = 40.0
 _SILENCE_FLOOR_RMS: Final = 1e-4
 
@@ -73,6 +77,24 @@ def is_silent(metrics: AudioQualityMetrics) -> bool:
         bool: True when it must not be sent to a speech-to-text vendor.
     """
     return metrics.peak_amplitude < SILENT_PEAK
+
+
+def _loud_level(frame_rms: FrameValues) -> float:
+    """Find the level of the loud parts of a recording.
+
+    Args:
+        frame_rms (FrameValues): RMS level of each frame, at least one.
+
+    Returns:
+        float: The level described at ``_SILENCE_SUSTAIN_FRAMES``.
+    """
+    if frame_rms.size < _SILENCE_SUSTAIN_FRAMES:
+        return float(np.max(frame_rms))
+    windows: FrameValues = sliding_window_view(frame_rms, _SILENCE_SUSTAIN_FRAMES)
+    held: FrameValues = np.min(windows, axis=1)
+    position = max(0, held.size - _SILENCE_REFERENCE_RANK)
+    ordered: FrameValues = np.partition(held, position)
+    return float(np.min(ordered[position:]))
 
 
 class _HopSums:
@@ -165,6 +187,11 @@ def _measure(file_path: Path) -> _Signal:
     rms = math.sqrt(energy / frames) if frames else 0.0
 
     hop_energy = snr_hops.values()
+    # Digital silence at either end says nothing about the noise floor, and
+    # preparation adds it in front of an audio track that starts late.
+    sounding = np.flatnonzero(hop_energy)
+    if sounding.size:
+        hop_energy = hop_energy[sounding[0] : sounding[-1] + 1]
     snr_energy = (
         np.convolve(hop_energy, np.ones(_SNR_HOPS_PER_FRAME), mode="valid")
         if hop_energy.size >= _SNR_HOPS_PER_FRAME
@@ -320,7 +347,8 @@ class QualityAssessor:
         """Estimate the signal-to-noise ratio from frame energies.
 
         Noise is taken from the quietest tenth of the frames and signal from the
-        louder half, so the result depends on there being pauses.
+        louder half, so the result depends on there being pauses. Digital
+        silence at the start and end of the recording is not counted.
 
         Args:
             frame_energy (FrameValues): Energy of each 2048-sample frame.
@@ -355,9 +383,8 @@ class QualityAssessor:
         if peak < SILENT_PEAK or frame_rms.size == 0:
             return 1.0
 
-        reference = float(np.percentile(frame_rms, _SILENCE_REFERENCE_PERCENTILE))
         threshold = max(
-            reference * 10 ** (-_SILENCE_BELOW_REFERENCE_DB / 20),
+            _loud_level(frame_rms) * 10 ** (-_SILENCE_BELOW_REFERENCE_DB / 20),
             _SILENCE_FLOOR_RMS,
         )
         return float(np.mean(frame_rms < threshold))

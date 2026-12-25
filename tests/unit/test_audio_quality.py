@@ -132,6 +132,47 @@ class TestSilence:
         assert metrics.silence_ratio == pytest.approx(0.95, abs=0.02)
         assert any("silence" in warning for warning in metrics.warnings)
 
+    def test_a_little_speech_in_a_long_quiet_recording(self, tmp_path: Path) -> None:
+        # Half a second of sound in 200 s: under 1 percent of the frames.
+        rng = np.random.default_rng(11)
+        signal = rng.normal(0.0, 0.0005, 200 * RATE)
+        signal[RATE : RATE + RATE // 2] += _tone(0.5, 0.3)
+
+        metrics = QualityAssessor().assess(_write(tmp_path / "idle.wav", signal))
+
+        assert metrics.silence_ratio > 0.99
+        assert any("silence" in warning for warning in metrics.warnings)
+        assert metrics.quality_level != QualityLevel.EXCELLENT
+
+    def test_many_clicks_do_not_set_the_level(self, tmp_path: Path) -> None:
+        signal = _speech_like(60, amplitude=0.008, noise=0.00002)
+        for start in range(RATE * 3 // 4, signal.size, RATE):
+            signal[start : start + RATE // 100] = 0.9  # 10 ms, once a second
+
+        metrics = QualityAssessor().assess(_write(tmp_path / "typing.wav", signal))
+
+        assert metrics.silence_ratio == pytest.approx(0.4, abs=0.05)
+
+
+class TestPadding:
+    """Silence added to keep the timeline is not the recording's noise floor."""
+
+    @pytest.mark.parametrize("where", ["start", "end"])
+    def test_snr_ignores_digital_silence_at_the_edges(
+        self, tmp_path: Path, where: str
+    ) -> None:
+        noisy = _speech_like(60, amplitude=0.2, noise=0.05)
+        pad = np.zeros(noisy.size // 4)
+        padded = np.concatenate((pad, noisy) if where == "start" else (noisy, pad))
+        assessor = QualityAssessor()
+
+        plain = assessor.assess(_write(tmp_path / "plain.wav", noisy))
+        metrics = assessor.assess(_write(tmp_path / "padded.wav", padded))
+
+        assert plain.snr_db < 12
+        assert metrics.snr_db == pytest.approx(plain.snr_db, abs=0.5)
+        assert metrics.quality_level == plain.quality_level
+
 
 class TestClipping:
     """Clipping is counted on every channel and lowers the rating."""
