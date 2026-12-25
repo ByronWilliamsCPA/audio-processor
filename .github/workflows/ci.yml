@@ -73,7 +73,8 @@ jobs:
           python-version: '3.12'
       - name: Run tests that need FFmpeg and Redis
         env:
-          # Fail, instead of skipping, if a program the tests need is missing.
+          # A skipped test fails this job, whatever the reason: a missing
+          # FFmpeg or Redis must not pass as success (tests/skip_guard.py).
           REQUIRE_SERVICES: '1'
         run: |
           uv sync --frozen --all-extras
