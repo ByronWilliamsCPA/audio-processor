@@ -1,17 +1,25 @@
 """Audio quality assessment service.
 
-This module provides quality analysis for audio files including:
-- Signal-to-Noise Ratio (SNR) calculation
-- Silence detection and ratio
-- Clipping detection
-- Composite quality scoring
+This module measures a recording before it is sent for transcription:
+
+- signal-to-noise ratio,
+- share of silence,
+- share of clipped samples,
+- peak and RMS level, and
+- a composite score with warnings.
+
+The file is read in blocks, so memory does not grow with the raw audio: only
+one small energy value per few milliseconds is kept. The audio is measured and
+never altered.
 """
 
 from __future__ import annotations
 
+import math
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Final
 
-import librosa
 import numpy as np
 import soundfile as sf
 from numpy.typing import NDArray
@@ -23,8 +31,163 @@ from audio_processor.utils.logging import get_logger
 
 logger = get_logger(__name__)
 
-# Type alias for audio samples
-AudioSamples = NDArray[np.float64]
+# A recording whose peak (in the mono mix, full scale 1.0) is below this holds
+# nothing to transcribe and must not be sent to a vendor.
+SILENT_PEAK: Final = 0.001
+
+# Samples at or above this share of full scale count as clipped.
+CLIPPING_LEVEL: Final = 0.99
+
+# Frames read from the file at a time.
+BLOCK_FRAMES: Final = 1 << 18
+
+# Signal-to-noise frames are 2048 samples long and start every 512 samples.
+_SNR_HOP_SAMPLES: Final = 512
+_SNR_HOPS_PER_FRAME: Final = 4
+_SNR_LIMITS_DB: Final = (-10.0, 60.0)
+
+# Silence is judged on 25 ms frames that overlap by half. A frame is silent
+# when it is 40 dB or more below the loud parts of the recording (the 99th
+# percentile, so one click does not set the level) or below -80 dBFS.
+_SILENCE_FRAME_SECONDS: Final = 0.025
+_SILENCE_REFERENCE_PERCENTILE: Final = 99
+_SILENCE_BELOW_REFERENCE_DB: Final = 40.0
+_SILENCE_FLOOR_RMS: Final = 1e-4
+
+_RMS_FLOOR_DB: Final = -96.0
+_LOW_LEVEL_PEAK: Final = 0.1
+_MIN_RELIABLE_SECONDS: Final = 1.0
+
+# One value per frame of audio.
+FrameValues = NDArray[np.float64]
+
+
+def is_silent(metrics: AudioQualityMetrics) -> bool:
+    """Say whether a recording is too quiet to be worth transcribing.
+
+    Args:
+        metrics (AudioQualityMetrics): Measurements of the audio that would be
+            sent.
+
+    Returns:
+        bool: True when it must not be sent to a speech-to-text vendor.
+    """
+    return metrics.peak_amplitude < SILENT_PEAK
+
+
+class _HopSums:
+    """Sum squared samples over consecutive hops of a stream of blocks."""
+
+    def __init__(self, hop: int) -> None:
+        self._hop = hop
+        self._rest: NDArray[np.float32] = np.empty(0, dtype=np.float32)
+        self._parts: list[FrameValues] = [np.empty(0, dtype=np.float64)]
+
+    def add(self, squared: NDArray[np.float32]) -> None:
+        """Add the next block, keeping what does not fill a hop for later.
+
+        Args:
+            squared (NDArray[np.float32]): Squared mono samples.
+        """
+        data = np.concatenate((self._rest, squared))
+        whole = data.size // self._hop * self._hop
+        self._parts.append(
+            data[:whole].reshape(-1, self._hop).sum(axis=1, dtype=np.float64)
+        )
+        self._rest = data[whole:].copy()
+
+    def values(self) -> FrameValues:
+        """Return the energy of every complete hop so far.
+
+        Returns:
+            FrameValues: One sum per hop.
+        """
+        return np.concatenate(self._parts)
+
+
+@dataclass(frozen=True)
+class _Signal:
+    """What one pass over a file collects."""
+
+    sample_rate: int
+    channels: int
+    frames: int
+    peak: float
+    rms: float
+    clipping_ratio: float
+    snr_energy: FrameValues
+    silence_rms: FrameValues
+
+
+def _measure(file_path: Path) -> _Signal:
+    """Read a file once, block by block.
+
+    Level, silence and noise are measured on the mono mix, which is what gets
+    transcribed. Clipping is counted on every channel, because mixing hides it.
+
+    Args:
+        file_path (Path): Audio file that libsndfile can read.
+
+    Returns:
+        _Signal: Totals and per-frame values.
+    """
+    # #CRITICAL: ExternalResources: the file is read through libsndfile and may
+    # be hours long.
+    # #VERIFY: it is read in blocks; the memory test in test_audio_quality.py.
+    with sf.SoundFile(file_path) as audio:
+        sample_rate: int = audio.samplerate  # pyright: ignore[reportAny]
+        channels: int = audio.channels  # pyright: ignore[reportAny]
+        silence_hop = max(1, int(sample_rate * _SILENCE_FRAME_SECONDS) // 2)
+        snr_hops = _HopSums(_SNR_HOP_SAMPLES)
+        silence_hops = _HopSums(silence_hop)
+        frames = 0
+        clipped = 0
+        peak = 0.0
+        energy = 0.0
+        while True:
+            block = np.asarray(
+                audio.read(BLOCK_FRAMES, dtype="float32", always_2d=True),
+                dtype=np.float32,
+            )
+            if block.shape[0] == 0:
+                break
+            np.nan_to_num(block, copy=False, posinf=1.0, neginf=-1.0)
+            clipped += int(np.count_nonzero(np.abs(block) >= CLIPPING_LEVEL))
+            mono: NDArray[np.float32] = block.mean(axis=1, dtype=np.float32)
+            squared = np.square(mono)
+            frames += mono.size
+            magnitude: NDArray[np.float32] = np.abs(mono)
+            peak = max(peak, float(np.max(magnitude)))
+            energy += float(np.sum(squared, dtype=np.float64))
+            snr_hops.add(squared)
+            silence_hops.add(squared)
+
+    rms = math.sqrt(energy / frames) if frames else 0.0
+
+    hop_energy = snr_hops.values()
+    snr_energy = (
+        np.convolve(hop_energy, np.ones(_SNR_HOPS_PER_FRAME), mode="valid")
+        if hop_energy.size >= _SNR_HOPS_PER_FRAME
+        else np.empty(0, dtype=np.float64)
+    )
+
+    half = silence_hops.values()
+    if half.size >= 2:
+        silence_rms = np.sqrt((half[:-1] + half[1:]) / (2 * silence_hop))
+    else:
+        # Shorter than one frame: treat the whole recording as one.
+        silence_rms = np.full(1, rms) if frames else np.empty(0)
+
+    return _Signal(
+        sample_rate=sample_rate,
+        channels=channels,
+        frames=frames,
+        peak=peak,
+        rms=rms,
+        clipping_ratio=clipped / (frames * channels) if frames else 0.0,
+        snr_energy=snr_energy,
+        silence_rms=silence_rms,
+    )
 
 
 class QualityAssessor:
@@ -43,7 +206,7 @@ class QualityAssessor:
 
     Example:
         >>> assessor = QualityAssessor()
-        >>> metrics = assessor.assess("/path/to/audio.wav")
+        >>> metrics = assessor.assess("/path/to/audio.flac")
         >>> print(f"Quality: {metrics.quality_level}")
         >>> if metrics.warnings:
         ...     print(f"Warnings: {metrics.warnings}")
@@ -68,228 +231,136 @@ class QualityAssessor:
     def assess(self, file_path: str | Path) -> AudioQualityMetrics:
         """Assess audio quality of a file.
 
+        A silent recording scores 0 and is rated poor. Where the signal-to-noise
+        ratio cannot be measured (silence, or less than 2048 samples) it is
+        reported as 0 dB with a warning.
+
         Args:
-            file_path (str | Path): Path to the audio file.
+            file_path (str | Path): Path to a WAV, FLAC or other file that
+                libsndfile can read.
 
         Returns:
             AudioQualityMetrics: AudioQualityMetrics with quality assessment results.
 
         Raises:
-            ValidationError: If the file doesn't exist or can't be read.
-            AudioProcessorError: If quality assessment fails.
+            ValidationError: If the file doesn't exist.
+            AudioProcessorError: If the file can't be read.
         """
         file_path = Path(file_path)
 
         if not file_path.exists():
-            msg = f"File not found: {file_path}"
-            raise ValidationError(msg, field="file_path", value=str(file_path))
+            msg = "File not found"
+            raise ValidationError(msg, field="file_path")
 
         logger.info("assessing_audio_quality", file_path=str(file_path))
 
         try:
-            # Load audio file
-            audio, sample_rate = self._load_audio(file_path)
+            signal = _measure(file_path)
+        except (OSError, RuntimeError) as e:
+            logger.warning("audio_unreadable", file_path=str(file_path), error=str(e))
+            msg = "Failed to assess audio quality"
+            raise AudioProcessorError(msg, operation="quality_assessment") from e
 
-            # Calculate metrics
-            duration = len(audio) / sample_rate
-            channels = 1 if audio.ndim == 1 else audio.shape[1]
+        silent = signal.peak < SILENT_PEAK
+        duration = signal.frames / signal.sample_rate
+        snr = self._calculate_snr(signal.snr_energy, signal.peak)
+        silence_ratio = self._calculate_silence_ratio(signal.silence_rms, signal.peak)
+        snr_db = snr if snr is not None else 0.0
+        rms_level_db = 20 * math.log10(signal.rms) if signal.rms > 0 else _RMS_FLOOR_DB
 
-            # Ensure mono for analysis
-            if audio.ndim > 1:
-                audio = np.mean(audio, axis=1)
-
-            # Calculate individual metrics
-            snr_db = self._calculate_snr(audio)
-            silence_ratio = self._calculate_silence_ratio(audio, sample_rate)
-            clipping_ratio = self._calculate_clipping_ratio(audio)
-            peak_amplitude = float(np.max(np.abs(audio)))
-            rms_level_db = self._calculate_rms_db(audio)
-
-            # Calculate composite quality score
+        if silent:
+            quality_score = 0.0
+            quality_level = QualityLevel.POOR
+        else:
             quality_score = self._calculate_quality_score(
                 snr_db=snr_db,
                 silence_ratio=silence_ratio,
-                clipping_ratio=clipping_ratio,
+                clipping_ratio=signal.clipping_ratio,
             )
-
-            # Determine quality level
             quality_level = self._determine_quality_level(snr_db, quality_score)
+        # A clean but clipped recording is not a good one.
+        if signal.clipping_ratio > self.max_clipping_ratio and quality_level in {
+            QualityLevel.EXCELLENT,
+            QualityLevel.GOOD,
+        }:
+            quality_level = QualityLevel.FAIR
 
-            # Generate warnings
-            warnings = self._generate_warnings(
-                snr_db=snr_db,
-                silence_ratio=silence_ratio,
-                clipping_ratio=clipping_ratio,
-                peak_amplitude=peak_amplitude,
-            )
-
-            metrics = AudioQualityMetrics(
-                snr_db=snr_db,
-                silence_ratio=silence_ratio,
-                clipping_ratio=clipping_ratio,
-                peak_amplitude=peak_amplitude,
-                rms_level_db=rms_level_db,
-                duration_seconds=duration,
-                sample_rate=sample_rate,
-                channels=channels,
-                quality_score=quality_score,
-                quality_level=quality_level,
-                warnings=tuple(warnings),
-            )
-
-            logger.info(
-                "audio_quality_assessed",
-                file_path=str(file_path),
-                quality_level=quality_level.value,
-                quality_score=round(quality_score, 3),
-                snr_db=round(snr_db, 1),
-            )
-
-        except (OSError, RuntimeError) as e:
-            msg = f"Failed to assess audio quality: {e}"
-            raise AudioProcessorError(msg, operation="quality_assessment") from e
-
-        else:
-            return metrics
-
-    def _load_audio(self, file_path: Path) -> tuple[AudioSamples, int]:
-        """Load audio file using soundfile.
-
-        Args:
-            file_path (Path): Path to the audio file.
-
-        Returns:
-            tuple[AudioSamples, int]: Tuple of (audio samples, sample rate).
-        """
-        try:
-            audio, sample_rate = sf.read(str(file_path), dtype="float64")
-        except RuntimeError:
-            # Fall back to librosa for formats soundfile doesn't support
-            audio, sample_rate = librosa.load(str(file_path), sr=None, mono=False)
-            # Transpose if stereo (librosa returns [channels, samples])
-            if audio.ndim > 1:
-                audio = audio.T
-        return audio, int(sample_rate)  # pyright: ignore[reportReturnType]
-
-    def _calculate_snr(self, audio: AudioSamples) -> float:
-        """Calculate Signal-to-Noise Ratio using spectral method.
-
-        Uses a simplified approach: estimate noise from the quietest
-        portions of the signal.
-
-        Args:
-            audio (AudioSamples): Audio samples (mono).
-
-        Returns:
-            float: SNR in decibels.
-        """
-        # Calculate frame-level energy
-        frame_length = 2048
-        hop_length = 512
-
-        # Compute short-term energy
-        frames = librosa.util.frame(
-            audio, frame_length=frame_length, hop_length=hop_length
+        metrics = AudioQualityMetrics(
+            snr_db=snr_db,
+            silence_ratio=silence_ratio,
+            clipping_ratio=signal.clipping_ratio,
+            peak_amplitude=signal.peak,
+            rms_level_db=rms_level_db,
+            duration_seconds=duration,
+            sample_rate=signal.sample_rate,
+            channels=signal.channels,
+            quality_score=quality_score,
+            quality_level=quality_level,
+            warnings=tuple(
+                self._generate_warnings(
+                    snr_db=snr,
+                    silence_ratio=silence_ratio,
+                    clipping_ratio=signal.clipping_ratio,
+                    peak_amplitude=signal.peak,
+                    duration_seconds=duration,
+                )
+            ),
         )
-        frame_energy = np.sum(frames**2, axis=0)
 
-        if len(frame_energy) == 0:
-            return 0.0
+        logger.info(
+            "audio_quality_assessed",
+            file_path=str(file_path),
+            quality_level=quality_level.value,
+            quality_score=round(quality_score, 3),
+            snr_db=round(snr_db, 1),
+        )
+        return metrics
 
-        # Sort energies
-        sorted_energy = np.sort(frame_energy)
+    def _calculate_snr(self, frame_energy: FrameValues, peak: float) -> float | None:
+        """Estimate the signal-to-noise ratio from frame energies.
 
-        # Estimate noise from bottom 10% of frames
-        noise_percentile = 10
-        noise_idx = max(1, len(sorted_energy) * noise_percentile // 100)
-        noise_energy = np.mean(sorted_energy[:noise_idx])
-
-        # Signal energy from top 50% of frames
-        signal_percentile = 50
-        signal_idx = len(sorted_energy) * signal_percentile // 100
-        signal_energy = np.mean(sorted_energy[signal_idx:])
-
-        # Calculate SNR
-        if noise_energy > 0:
-            snr = 10 * np.log10(signal_energy / noise_energy)
-            return float(np.clip(snr, -10, 60))  # Reasonable bounds
-        return 60.0  # Very clean signal (or silent)
-
-    def _calculate_silence_ratio(
-        self,
-        audio: AudioSamples,
-        sample_rate: int,
-        threshold_db: float = -40.0,
-        frame_ms: float = 25.0,
-    ) -> float:
-        """Calculate the ratio of silence in the audio.
+        Noise is taken from the quietest tenth of the frames and signal from the
+        louder half, so the result depends on there being pauses.
 
         Args:
-            audio (AudioSamples): Audio samples (mono).
-            sample_rate (int): Sample rate in Hz.
-            threshold_db (float): Silence threshold in dB below peak.
-            frame_ms (float): Frame size in milliseconds.
+            frame_energy (FrameValues): Energy of each 2048-sample frame.
+            peak (float): Peak level of the recording.
+
+        Returns:
+            float | None: SNR in decibels, or None when it cannot be measured.
+        """
+        if peak < SILENT_PEAK or frame_energy.size == 0:
+            return None
+
+        ordered = np.sort(frame_energy)
+        noise = float(np.mean(ordered[: max(1, ordered.size // 10)]))
+        signal = float(np.mean(ordered[ordered.size // 2 :]))
+        if signal <= 0:
+            return None
+        lowest, highest = _SNR_LIMITS_DB
+        if noise <= 0:
+            return highest  # Pauses are digital silence.
+        return min(max(10 * math.log10(signal / noise), lowest), highest)
+
+    def _calculate_silence_ratio(self, frame_rms: FrameValues, peak: float) -> float:
+        """Calculate the share of silent frames.
+
+        Args:
+            frame_rms (FrameValues): RMS level of each 25 ms frame.
+            peak (float): Peak level of the recording.
 
         Returns:
             float: Ratio of silent frames (0.0 to 1.0).
         """
-        frame_length = int(sample_rate * frame_ms / 1000)
-        hop_length = frame_length // 2
+        if peak < SILENT_PEAK or frame_rms.size == 0:
+            return 1.0
 
-        # Compute RMS energy per frame
-        rms = librosa.feature.rms(
-            y=audio,
-            frame_length=frame_length,
-            hop_length=hop_length,
-        )[0]
-
-        if len(rms) == 0:
-            return 0.0
-
-        # Convert threshold to linear
-        peak_rms = np.max(rms)
-        if peak_rms == 0:
-            return 1.0  # All silence
-
-        threshold_linear = peak_rms * (10 ** (threshold_db / 20))
-
-        # Count silent frames
-        silent_frames = np.sum(rms < threshold_linear)
-        return float(silent_frames / len(rms))
-
-    def _calculate_clipping_ratio(
-        self,
-        audio: AudioSamples,
-        threshold: float = 0.99,
-    ) -> float:
-        """Calculate the ratio of clipped samples.
-
-        Args:
-            audio (AudioSamples): Audio samples (mono), normalized to [-1, 1].
-            threshold (float): Amplitude threshold for clipping detection.
-
-        Returns:
-            float: Ratio of clipped samples (0.0 to 1.0).
-        """
-        if len(audio) == 0:
-            return 0.0
-
-        clipped_samples = np.sum(np.abs(audio) >= threshold)
-        return float(clipped_samples / len(audio))
-
-    def _calculate_rms_db(self, audio: AudioSamples) -> float:
-        """Calculate RMS level in dBFS.
-
-        Args:
-            audio (AudioSamples): Audio samples (mono).
-
-        Returns:
-            float: RMS level in decibels (dBFS).
-        """
-        rms = np.sqrt(np.mean(audio**2))
-        if rms > 0:
-            return float(20 * np.log10(rms))
-        return -96.0  # Silence floor
+        reference = float(np.percentile(frame_rms, _SILENCE_REFERENCE_PERCENTILE))
+        threshold = max(
+            reference * 10 ** (-_SILENCE_BELOW_REFERENCE_DB / 20),
+            _SILENCE_FLOOR_RMS,
+        )
+        return float(np.mean(frame_rms < threshold))
 
     def _calculate_quality_score(
         self,
@@ -310,19 +381,19 @@ class QualityAssessor:
             float: Quality score from 0.0 (worst) to 1.0 (best).
         """
         # SNR score (0-1): Maps 0-30dB to 0-1
-        snr_score = np.clip(snr_db / 30.0, 0.0, 1.0)
+        snr_score = min(max(snr_db / 30.0, 0.0), 1.0)
 
         # Silence penalty: High silence reduces score
-        silence_penalty = 1.0 - np.clip(silence_ratio / 0.8, 0.0, 1.0)
+        silence_penalty = 1.0 - min(max(silence_ratio / 0.8, 0.0), 1.0)
 
         # Clipping penalty: Any clipping is bad
-        clipping_penalty = 1.0 - np.clip(clipping_ratio / 0.05, 0.0, 1.0)
+        clipping_penalty = 1.0 - min(max(clipping_ratio / 0.05, 0.0), 1.0)
 
         # Weighted combination
         # SNR is most important for transcription quality
         score = 0.5 * snr_score + 0.3 * silence_penalty + 0.2 * clipping_penalty
 
-        return float(np.clip(score, 0.0, 1.0))
+        return min(max(score, 0.0), 1.0)
 
     def _determine_quality_level(
         self,
@@ -348,50 +419,46 @@ class QualityAssessor:
 
     def _generate_warnings(
         self,
-        snr_db: float,
+        snr_db: float | None,
         silence_ratio: float,
         clipping_ratio: float,
         peak_amplitude: float,
+        duration_seconds: float,
     ) -> list[str]:
         """Generate quality warnings for the audio.
 
         Args:
-            snr_db (float): Signal-to-noise ratio in dB.
+            snr_db (float | None): Signal-to-noise ratio in dB, None if unmeasured.
             silence_ratio (float): Ratio of silence.
             clipping_ratio (float): Ratio of clipped samples.
             peak_amplitude (float): Maximum amplitude.
+            duration_seconds (float): Length of the recording.
 
         Returns:
             list[str]: List of warning messages.
         """
+        if peak_amplitude < SILENT_PEAK:
+            return ["The recording is silent: there is nothing to transcribe."]
+
         warnings: list[str] = []
 
-        # Low SNR warning
-        if snr_db < self.snr_fair_db:
-            warnings.append(
-                f"Low signal-to-noise ratio ({snr_db:.1f} dB). "
-                "Transcription accuracy may be reduced."
-            )
+        if duration_seconds < _MIN_RELIABLE_SECONDS:
+            warnings.append("Shorter than 1 second: measurements are not reliable.")
 
-        # High silence warning
+        if snr_db is None:
+            warnings.append("SNR could not be measured and is reported as 0.")
+        elif snr_db < self.snr_fair_db:
+            warnings.append(f"Low signal-to-noise ratio ({snr_db:.1f} dB).")
+
         if silence_ratio > self.max_silence_ratio:
-            warnings.append(
-                f"High silence ratio ({silence_ratio:.1%}). "
-                "Consider trimming silent sections for cost savings."
-            )
+            warnings.append(f"High silence ratio ({silence_ratio:.1%}).")
 
-        # Clipping warning
         if clipping_ratio > self.max_clipping_ratio:
             warnings.append(
-                f"Audio clipping detected ({clipping_ratio:.2%} of samples). "
-                "This may impact transcription quality."
+                f"Audio clipping detected ({clipping_ratio:.2%} of samples)."
             )
 
-        # Low level warning
-        if peak_amplitude < 0.1:
-            warnings.append(
-                "Very low audio level detected. "
-                "Consider increasing gain before processing."
-            )
+        if peak_amplitude < _LOW_LEVEL_PEAK:
+            warnings.append("Very low audio level. Consider increasing the gain.")
 
         return warnings

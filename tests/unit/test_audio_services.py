@@ -7,7 +7,6 @@ import subprocess
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
-import numpy as np
 import pytest
 
 from audio_processor.core.config import Settings
@@ -858,80 +857,6 @@ class TestQualityAssessorInit:
         assert assessor.snr_fair_db == 15.0
 
 
-class TestQualityAssessorAssess:
-    """Tests for QualityAssessor.assess method."""
-
-    def test_assess_file_not_found(self) -> None:
-        """Test assessing non-existent file."""
-        from audio_processor.services.quality_assessor import QualityAssessor
-
-        assessor = QualityAssessor()
-        with pytest.raises(ValidationError) as exc_info:
-            assessor.assess("/nonexistent/file.wav")
-        assert "File not found" in str(exc_info.value)
-
-    @patch("soundfile.read")
-    def test_assess_returns_metrics_for_clean_signal(
-        self, mock_sf_read: MagicMock, tmp_path: Path
-    ) -> None:
-        """Test assess returns AudioQualityMetrics for a clean audio signal."""
-        from audio_processor.core.models import AudioQualityMetrics
-        from audio_processor.services.quality_assessor import QualityAssessor
-
-        test_file = tmp_path / "clean.wav"
-        test_file.write_bytes(b"RIFF" + b"\x00" * 100)
-
-        t = np.linspace(0, 2, 32000, dtype=np.float64)
-        fake_audio = 0.3 * np.sin(2 * np.pi * 440 * t)
-        mock_sf_read.return_value = (fake_audio, 16000)
-
-        assessor = QualityAssessor()
-        metrics = assessor.assess(test_file)
-
-        assert isinstance(metrics, AudioQualityMetrics)
-        assert metrics.sample_rate == 16000
-        assert metrics.channels == 1
-        assert metrics.duration_seconds > 0
-        assert 0.0 <= metrics.quality_score <= 1.0
-
-    @patch("soundfile.read")
-    def test_assess_stereo_audio_converted_to_mono(
-        self, mock_sf_read: MagicMock, tmp_path: Path
-    ) -> None:
-        """Test assess handles stereo audio by converting to mono."""
-        from audio_processor.services.quality_assessor import QualityAssessor
-
-        test_file = tmp_path / "stereo.wav"
-        test_file.write_bytes(b"RIFF" + b"\x00" * 100)
-
-        stereo = np.zeros((32000, 2), dtype=np.float64)
-        stereo[:, 0] = 0.3
-        stereo[:, 1] = -0.3
-        mock_sf_read.return_value = (stereo, 16000)
-
-        assessor = QualityAssessor()
-        metrics = assessor.assess(test_file)
-
-        assert metrics.channels == 2
-
-    @patch("soundfile.read")
-    def test_assess_raises_audio_processor_error_on_oserror(
-        self, mock_sf_read: MagicMock, tmp_path: Path
-    ) -> None:
-        """Test assess raises AudioProcessorError when soundfile raises OSError."""
-        from audio_processor.services.quality_assessor import QualityAssessor
-
-        test_file = tmp_path / "bad.wav"
-        test_file.write_bytes(b"\x00" * 100)
-
-        mock_sf_read.side_effect = OSError("file is corrupt")
-
-        assessor = QualityAssessor()
-        with pytest.raises(AudioProcessorError) as exc_info:
-            assessor.assess(test_file)
-        assert "quality" in str(exc_info.value).lower()
-
-
 class TestQualityAssessorMetrics:
     """Tests for QualityAssessor metric calculations."""
 
@@ -957,140 +882,6 @@ class TestQualityAssessorMetrics:
         level = assessor._determine_quality_level(5.0, 0.2)
         assert level == QualityLevel.POOR
 
-    def test_warning_generation(self) -> None:
-        """Test warning message generation."""
-        from audio_processor.services.quality_assessor import QualityAssessor
-
-        assessor = QualityAssessor()
-
-        # Test low SNR warning
-        warnings = assessor._generate_warnings(
-            snr_db=5.0,
-            silence_ratio=0.1,
-            clipping_ratio=0.0,
-            peak_amplitude=0.5,
-        )
-        assert any("signal-to-noise" in w.lower() for w in warnings)
-
-        # Test high silence warning
-        warnings = assessor._generate_warnings(
-            snr_db=30.0,
-            silence_ratio=0.7,
-            clipping_ratio=0.0,
-            peak_amplitude=0.5,
-        )
-        assert any("silence" in w.lower() for w in warnings)
-
-        # Test clipping warning
-        warnings = assessor._generate_warnings(
-            snr_db=30.0,
-            silence_ratio=0.1,
-            clipping_ratio=0.1,
-            peak_amplitude=0.99,
-        )
-        assert any("clipping" in w.lower() for w in warnings)
-
-        # Test low level warning
-        warnings = assessor._generate_warnings(
-            snr_db=30.0,
-            silence_ratio=0.1,
-            clipping_ratio=0.0,
-            peak_amplitude=0.05,
-        )
-        assert any("low audio level" in w.lower() for w in warnings)
-
-    def test_calculate_snr_returns_float(self) -> None:
-        """Test SNR calculation returns a valid float for a sine wave."""
-        from audio_processor.services.quality_assessor import QualityAssessor
-
-        assessor = QualityAssessor()
-        t = np.linspace(0, 2, 32000, dtype=np.float64)
-        audio = 0.3 * np.sin(2 * np.pi * 440 * t)
-
-        snr = assessor._calculate_snr(audio)
-
-        assert isinstance(snr, float)
-        assert -10.0 <= snr <= 60.0
-
-    def test_calculate_snr_silent_audio_returns_max(self) -> None:
-        """Test SNR calculation returns 60.0 for all-silent audio (noise energy is zero)."""
-        from audio_processor.services.quality_assessor import QualityAssessor
-
-        assessor = QualityAssessor()
-        # Must be at least frame_length=2048 samples for librosa to frame successfully
-        audio = np.zeros(4096, dtype=np.float64)
-
-        snr = assessor._calculate_snr(audio)
-
-        assert snr == pytest.approx(60.0)
-
-    def test_calculate_silence_ratio_all_silent(self) -> None:
-        """Test silence ratio is 1.0 for all-silent audio."""
-        from audio_processor.services.quality_assessor import QualityAssessor
-
-        assessor = QualityAssessor()
-        silence = np.zeros(16000, dtype=np.float64)
-
-        ratio = assessor._calculate_silence_ratio(silence, 16000)
-
-        assert ratio == 1.0
-
-    def test_calculate_silence_ratio_loud_signal(self) -> None:
-        """Test silence ratio is near zero for a loud sustained signal."""
-        from audio_processor.services.quality_assessor import QualityAssessor
-
-        assessor = QualityAssessor()
-        t = np.linspace(0, 2, 32000, dtype=np.float64)
-        audio = 0.8 * np.sin(2 * np.pi * 440 * t)
-
-        ratio = assessor._calculate_silence_ratio(audio, 16000)
-
-        assert ratio < 0.1
-
-    def test_calculate_clipping_ratio_no_clipping(self) -> None:
-        """Test clipping ratio is 0.0 for a well-within-range signal."""
-        from audio_processor.services.quality_assessor import QualityAssessor
-
-        assessor = QualityAssessor()
-        audio = np.full(1000, 0.5, dtype=np.float64)
-
-        ratio = assessor._calculate_clipping_ratio(audio)
-
-        assert ratio == 0.0
-
-    def test_calculate_clipping_ratio_fully_clipped(self) -> None:
-        """Test clipping ratio is 1.0 when all samples are at full scale."""
-        from audio_processor.services.quality_assessor import QualityAssessor
-
-        assessor = QualityAssessor()
-        audio = np.ones(1000, dtype=np.float64)
-
-        ratio = assessor._calculate_clipping_ratio(audio)
-
-        assert ratio == 1.0
-
-    def test_calculate_clipping_ratio_empty(self) -> None:
-        """Test clipping ratio returns 0.0 for empty audio."""
-        from audio_processor.services.quality_assessor import QualityAssessor
-
-        assessor = QualityAssessor()
-        audio = np.array([], dtype=np.float64)
-
-        ratio = assessor._calculate_clipping_ratio(audio)
-
-        assert ratio == 0.0
-
-    def test_calculate_rms_db_silence(self) -> None:
-        """Test RMS dB returns silence floor for all-zero audio."""
-        from audio_processor.services.quality_assessor import QualityAssessor
-
-        assessor = QualityAssessor()
-        audio = np.zeros(1000, dtype=np.float64)
-
-        rms_db = assessor._calculate_rms_db(audio)
-
-        assert rms_db == -96.0
-
     def test_calculate_quality_score_bounds(self) -> None:
         """Test quality score is always in [0.0, 1.0]."""
         from audio_processor.services.quality_assessor import QualityAssessor
@@ -1106,53 +897,6 @@ class TestQualityAssessorMetrics:
             snr_db=0.0, silence_ratio=1.0, clipping_ratio=1.0
         )
         assert worst == 0.0
-
-    @patch("soundfile.read")
-    def test_load_audio_falls_back_to_librosa(
-        self, mock_sf_read: MagicMock, tmp_path: Path
-    ) -> None:
-        """Test _load_audio falls back to librosa when soundfile raises RuntimeError."""
-        from audio_processor.services.quality_assessor import QualityAssessor
-
-        test_file = tmp_path / "audio.mp3"
-        test_file.write_bytes(b"\x00" * 100)
-
-        mock_sf_read.side_effect = RuntimeError("unsupported format")
-        fake_audio = np.zeros(16000, dtype=np.float32)
-
-        with patch(
-            "audio_processor.services.quality_assessor.librosa.load",
-            return_value=(fake_audio, 16000),
-        ):
-            assessor = QualityAssessor()
-            audio, sr = assessor._load_audio(test_file)
-
-        assert sr == 16000
-        assert len(audio) == 16000
-
-    @patch("soundfile.read")
-    def test_load_audio_librosa_transpose_stereo(
-        self, mock_sf_read: MagicMock, tmp_path: Path
-    ) -> None:
-        """Test _load_audio transposes librosa stereo output from [ch, samples] to [samples, ch]."""
-        from audio_processor.services.quality_assessor import QualityAssessor
-
-        test_file = tmp_path / "stereo.mp3"
-        test_file.write_bytes(b"\x00" * 100)
-
-        mock_sf_read.side_effect = RuntimeError("unsupported")
-        # librosa returns shape [channels, samples] for stereo
-        fake_audio = np.zeros((2, 16000), dtype=np.float32)
-
-        with patch(
-            "audio_processor.services.quality_assessor.librosa.load",
-            return_value=(fake_audio, 16000),
-        ):
-            assessor = QualityAssessor()
-            audio, _sr = assessor._load_audio(test_file)
-
-        # After transpose, shape should be [samples, channels]
-        assert audio.shape == (16000, 2)
 
 
 class TestDeepgramClientInit:
@@ -1237,5 +981,3 @@ class TestDeepgramClientCostEstimate:
         )
         # Should be higher than base
         assert cost > Decimal("0.30")
-
-
