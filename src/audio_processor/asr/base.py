@@ -8,8 +8,9 @@ without any network access, so a parsing fix never needs a second billed call.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Final, Protocol
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -19,6 +20,10 @@ if TYPE_CHECKING:
 
 # A request parameter is one value or, for repeated parameters, a list.
 RequestParams = dict[str, str | list[str]]
+
+# What a caller may give as a recording's language: a tag such as en or pt-BR, or
+# multi for detection. The value is sent to the vendor as it is.
+LANGUAGE_PATTERN: Final = re.compile(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*|multi")
 
 
 @dataclass(frozen=True, slots=True)

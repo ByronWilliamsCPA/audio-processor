@@ -38,6 +38,7 @@ ADRs document significant architectural decisions along with their context and c
 | [ADR-009](adr-009-turn-ordered-dom-and-transcript-metadata.md) | Turn-Ordered Docling DOM and TranscriptMetadata.json | Accepted | 2026-12-25 |
 | [ADR-010](adr-010-human-review-aids.md) | Human Review Aids and What Is Not Ported | Accepted | 2026-12-25 |
 | [ADR-011](adr-011-arq-as-the-job-queue.md) | ARQ as the Job Queue | Accepted (retrospective) | 2026-12-25 |
+| [ADR-012](adr-012-pipeline-connection-command-line-and-cross-check.md) | Callbacks, the Command Line and the Cross-Check | Accepted | 2026-12-25 |
 
 Superseded records keep their text as history. An accepted record can carry a dated amendment section, and the amendment
 wins where the two disagree.

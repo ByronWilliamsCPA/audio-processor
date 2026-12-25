@@ -39,6 +39,8 @@ from audio_processor.jobs import pipeline
 from audio_processor.jobs.audio_tasks import process_audio_job
 from audio_processor.jobs.deadline import StageDeadline
 from audio_processor.services.audio_converter import AudioConverter
+from audio_processor.services.callbacks import CallbackSender
+from tests.callback_receiver import SECRET, CallbackReceiver
 from tests.fake_vendor import FIXTURES, KEY, FakeVendor
 
 if TYPE_CHECKING:
@@ -180,9 +182,9 @@ class Job:
         )
         return self
 
-    async def run(self, attempt: int = 1) -> dict[str, str]:
+    async def run(self, attempt: int = 1, **extra: object) -> dict[str, str]:
         context: dict[str, object] = {"job_store": self.store, "job_try": attempt}
-        return await process_audio_job(context, self.id)
+        return await process_audio_job({**context, **extra}, self.id)
 
     async def record(self) -> dict[str, Any]:
         record = await self.store.get(self.id)
@@ -728,3 +730,214 @@ async def test_a_job_finished_by_another_writer_is_not_brought_back(
     assert record["error"] == "job lost"
     assert vendor.requests == []
     assert job.left_over() == []
+
+
+async def test_a_retry_is_called_back_as_queued_and_then_starts_again(
+    job: Job, vendor: FakeVendor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    receiver = CallbackReceiver()
+    for name, value in {
+        "callback_allowed_hosts": receiver.host,
+        "callback_secret": SecretStr(SECRET),
+        "callback_allow_http": True,
+        "asr_max_attempts": 1,
+    }.items():
+        monkeypatch.setattr(settings, name, value)
+    vendor.statuses = [503]
+    callbacks = CallbackSender()
+    try:
+        await job.submit(callback_url=f"{receiver.url}/status")
+
+        with pytest.raises(Retry):
+            await job.run(callbacks=callbacks)
+        await job.run(attempt=2, callbacks=callbacks)
+        await callbacks.drain()
+    finally:
+        receiver.close()
+
+    assert receiver.states() == [
+        "conditioning",
+        "transcribing",
+        "queued",
+        "conditioning",
+        "transcribing",
+        "assembling",
+        "completed",
+    ]
+
+
+class _UnreadableOnce(InMemoryJobStore):
+    """A store whose next read fails, as Redis does when it drops away."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.failures = 0
+
+    async def get(self, job_id: str) -> dict[str, object] | None:
+        if self.failures:
+            self.failures -= 1
+            msg = "connection lost"
+            raise ConnectionError(msg)
+        return await super().get(job_id)
+
+
+async def test_a_job_that_fails_before_reading_its_record_still_calls_back(
+    directories: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    receiver = CallbackReceiver()
+    for name, value in {
+        "callback_allowed_hosts": receiver.host,
+        "callback_secret": SecretStr(SECRET),
+        "callback_allow_http": True,
+    }.items():
+        monkeypatch.setattr(settings, name, value)
+    store = _UnreadableOnce()
+    job = Job(store, directories)
+    callbacks = CallbackSender()
+    try:
+        await job.submit(callback_url=f"{receiver.url}/status")
+        store.failures = 1
+
+        await job.run(callbacks=callbacks)
+        await callbacks.drain()
+    finally:
+        receiver.close()
+
+    assert (await job.record())["status"] == "failed"
+    assert receiver.states() == ["failed"]
+
+
+def _asked(vendor: FakeVendor) -> list[str]:
+    return [request.vendor for request in vendor.requests]
+
+
+@pytest.fixture
+def second_key(vendor: FakeVendor, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Configure the second vendor of a cross-check."""
+    monkeypatch.setattr(settings, "elevenlabs_api_key", SecretStr(KEY))
+    monkeypatch.setattr(settings, "elevenlabs_base_url", vendor.url)
+
+
+@pytest.mark.usefixtures("second_key")
+async def test_a_cross_checked_job_run_again_pays_neither_vendor_twice(
+    job: Job,
+    converter: Converter,
+    vendor: FakeVendor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rendering, proceed = threading.Event(), threading.Event()
+    render = pipeline.render_artifacts
+
+    def held(*args: Any) -> dict[str, str]:
+        rendering.set()
+        assert proceed.wait(timeout=10)
+        return render(*args)
+
+    monkeypatch.setattr(pipeline, "render_artifacts", held)
+    await job.submit(cross_check=True)
+    first = asyncio.create_task(job.run(attempt=1))
+    await _wait_for(rendering)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    proceed.set()
+
+    await job.run(attempt=2)
+
+    facts = (await job.record())["result"]["cross_check"]
+    assert _asked(vendor) == ["deepgram", "elevenlabs"]
+    assert facts["transcribed"] is True
+    assert facts["reused_saved_response"] is True
+    assert facts["vendor_requests"] == 0
+
+
+@pytest.mark.usefixtures("second_key")
+async def test_a_second_call_with_no_saved_answer_is_not_sent_again(
+    job: Job, converter: Converter, vendor: FakeVendor
+) -> None:
+    await job.submit(cross_check=True)
+    raw = job.artifacts() / "raw"
+    raw.mkdir(parents=True)
+    # The mark a worker killed during the second call leaves.
+    (raw / "elevenlabs.call-started.json").write_text('{"fingerprint": "x"}')
+
+    await job.run(attempt=2)
+
+    record = await job.record()
+    assert record["status"] == "completed", record
+    assert record["result"]["cross_check"]["error_code"] == "OUTCOME_UNKNOWN"
+    assert str(raw) not in record["result"]["cross_check"]["error"]
+    assert _asked(vendor) == ["deepgram"]
+
+
+@pytest.mark.usefixtures("second_key")
+async def test_a_second_key_removed_after_paying_does_not_lose_the_job(
+    job: Job,
+    converter: Converter,
+    vendor: FakeVendor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The first vendor answered in an earlier run of this job.
+    await job.submit(cross_check=True)
+    raw = job.artifacts() / "raw"
+    raw.mkdir(parents=True)
+    monkeypatch.setattr(settings, "elevenlabs_api_key", None)
+    other = Job(job.store, job.temp)
+    await other.submit()
+    await other.run()
+    for saved in (other.artifacts() / "raw").iterdir():
+        (raw / saved.name).write_bytes(saved.read_bytes())
+
+    await job.run(attempt=2)
+
+    record = await job.record()
+    assert record["status"] == "completed", record
+    assert record["result"]["cross_check"]["error_code"] == "ASR_NOT_CONFIGURED"
+    assert _asked(vendor) == ["deepgram"]
+
+
+@pytest.mark.usefixtures("second_key")
+@pytest.mark.parametrize(
+    ("statuses", "body", "code", "requests"),
+    [
+        ([200, 429], None, None, 3),
+        ([200, 500], None, "ASR_ERROR", 2),
+        (
+            [200, 200],
+            b'{"language_code": "eng", "text": "", "words": []}',
+            "NO_SPEECH",
+            2,
+        ),
+        ([200, 200], b"not json", "TRANSCRIPT_PARSE_ERROR", 2),
+    ],
+)
+async def test_the_second_vendor_is_retried_only_when_it_cannot_have_billed(
+    job: Job,
+    converter: Converter,
+    vendor: FakeVendor,
+    statuses: list[int],
+    body: bytes | None,
+    code: str | None,
+    requests: int,
+) -> None:
+    await job.submit(cross_check=True)
+    vendor.statuses = list(statuses)
+    if body is not None:
+        # The first answer is the recording, the second this body.
+        answer = vendor.answer
+
+        def second_differs(handler: Any) -> None:
+            vendor.body = body if vendor.requests else None
+            answer(handler)
+
+        vendor.answer = second_differs
+
+    await job.run()
+
+    record = await job.record()
+    assert record["status"] == "completed", record
+    facts = record["result"]["cross_check"]
+    assert facts["error_code"] == code
+    assert facts["transcribed"] is (code is None)
+    assert len(vendor.requests) == requests
+    assert (job.artifacts() / "transcript.txt").read_text()

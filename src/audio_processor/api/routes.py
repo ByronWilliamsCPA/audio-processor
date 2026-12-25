@@ -9,7 +9,6 @@ This module defines the REST API endpoints for:
 
 from __future__ import annotations
 
-import re
 import uuid
 from datetime import UTC, datetime
 from functools import partial
@@ -37,6 +36,7 @@ from audio_processor.api.models import (
     ProcessingTimes,
 )
 from audio_processor.api.security import rate_limit, require_api_key
+from audio_processor.asr.base import LANGUAGE_PATTERN
 from audio_processor.asr.factory import PROVIDER_NAMES
 from audio_processor.asr.keyterms import parse_keyterms
 from audio_processor.core.artifact_store import ARTIFACT_CONTENT_TYPES, ArtifactStore
@@ -58,6 +58,11 @@ from audio_processor.jobs.queue import enqueue_task
 from audio_processor.services.audio_converter import (
     SUPPORTED_SUFFIXES,
     AudioConverter,
+)
+from audio_processor.services.callbacks import (
+    CallbackRefusedError,
+    CallbackSender,
+    check_callback_url,
 )
 from audio_processor.utils.logging import get_logger
 
@@ -83,9 +88,6 @@ router = APIRouter(
 # ARQ worker share job state. The in-memory store is used for development and
 # tests, and is the single source of truth when no store is attached.
 _default_store = InMemoryJobStore()
-
-# A language code with optional subtags, or the vendors' "multi".
-_LANGUAGE: Final = re.compile(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*|multi")
 
 # The key of each output file in the results body.
 ARTIFACT_KEYS: Final[Mapping[str, str]] = MappingProxyType(
@@ -142,6 +144,22 @@ def get_job_store(request: Request) -> JobStore:
     if isinstance(store, JobStore):
         return store
     return _default_store
+
+
+def _callbacks(request: Request) -> CallbackSender:
+    """Find the sender of callbacks, making one if startup did not.
+
+    Args:
+        request (Request): The incoming request.
+
+    Returns:
+        CallbackSender: The application's sender.
+    """
+    sender = getattr(request.app.state, "callbacks", None)
+    if not isinstance(sender, CallbackSender):
+        sender = CallbackSender()
+        request.app.state.callbacks = sender
+    return sender
 
 
 def _arq_pool(request: Request) -> ArqRedis | None:
@@ -286,7 +304,7 @@ def _resolve_options(
         CodedHTTPError: 422 for an unknown vendor or a malformed language.
     """
     chosen_language = (language or "").strip() or settings.asr_language
-    if not _LANGUAGE.fullmatch(chosen_language):
+    if not LANGUAGE_PATTERN.fullmatch(chosen_language):
         raise CodedHTTPError(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             "language must be a code such as en or pt-BR, or multi",
@@ -308,6 +326,90 @@ def _resolve_options(
     )
 
 
+def _resolve_identifier(value: str | None, field: str, job_id: str) -> str:
+    """Read a caller's identifier, or stand the job identifier in for it.
+
+    It is checked here, before the file is stored or anything is paid for,
+    because the transcript metadata only holds UUIDs.
+
+    Args:
+        value (str | None): What the caller sent.
+        field (str): Name of the form field.
+        job_id (str): Identifier of the job being made.
+
+    Returns:
+        str: The UUID in its usual form.
+
+    Raises:
+        CodedHTTPError: 422 if the caller sent something that is not a UUID.
+    """
+    if value is None or not value.strip():
+        return job_id
+    written = value.strip().lower()
+    try:
+        parsed = uuid.UUID(written)
+    except ValueError:
+        parsed = None
+    # uuid.UUID also reads "+", "_" and stray braces, and would hand back an
+    # identifier the caller never sent.
+    if parsed is None or written not in {
+        str(parsed),
+        parsed.hex,
+        f"urn:uuid:{parsed}",
+        f"{{{parsed}}}",
+    }:
+        raise CodedHTTPError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f"{field} must be a UUID",
+            RequestErrorCode.INVALID_REQUEST,
+        )
+    return str(parsed)
+
+
+def _resolve_callback(url: str | None) -> str | None:
+    """Refuse a callback URL nothing will be sent to, before any work.
+
+    Args:
+        url (str | None): What the caller sent.
+
+    Returns:
+        str | None: The URL, or None if there is none.
+
+    Raises:
+        CodedHTTPError: 422 if callbacks are off or the URL is not allowed.
+    """
+    if url is None or not url.strip():
+        return None
+    try:
+        _ = check_callback_url(url.strip())
+    except CallbackRefusedError as exc:
+        raise CodedHTTPError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, exc.message, str(exc.error_code)
+        ) from None
+    return url.strip()
+
+
+def _identifiers(job: JobRecord) -> tuple[uuid.UUID | None, uuid.UUID | None]:
+    """Read the identifiers a job was submitted with.
+
+    Args:
+        job (JobRecord): The job record.
+
+    Returns:
+        tuple[uuid.UUID | None, uuid.UUID | None]: Document and trace
+        identifiers; None where the record holds none that can be read.
+    """
+    values = job.get("input")
+    stored = cast("dict[str, object]", values) if isinstance(values, dict) else {}
+    found: list[uuid.UUID | None] = []
+    for field in ("document_id", "trace_id"):
+        try:
+            found.append(uuid.UUID(str(stored.get(field))))
+        except ValueError:
+            found.append(None)
+    return found[0], found[1]
+
+
 @router.post(
     "/process",
     status_code=status.HTTP_202_ACCEPTED,
@@ -321,6 +423,14 @@ async def process_audio(
     request: Request,
     *,
     file: Annotated[UploadFile, File(description="Audio or video file to process")],
+    document_id: Annotated[
+        str | None,
+        Form(description="UUID of the source document; the job id if omitted"),
+    ] = None,
+    trace_id: Annotated[
+        str | None,
+        Form(description="UUID of the pipeline run; the job id if omitted"),
+    ] = None,
     enable_diarization: Annotated[
         bool,
         Form(description="Enable speaker diarization"),
@@ -343,8 +453,22 @@ async def process_audio(
     ] = None,
     callback_url: Annotated[
         str | None,
-        Form(description="Webhook URL, stored for completion notification"),
+        Form(
+            description=(
+                "Where to POST each status change. The host must be one the "
+                "operator allows."
+            )
+        ),
     ] = None,
+    cross_check: Annotated[
+        bool,
+        Form(
+            description=(
+                "Also send the audio to the second vendor, at a second fee, and "
+                "list in review.json where the two transcripts differ"
+            )
+        ),
+    ] = False,
 ) -> ProcessAudioResponse:
     """Submit an audio file for transcription processing.
 
@@ -354,12 +478,15 @@ async def process_audio(
     Args:
         request (Request): FastAPI request object.
         file (Annotated[UploadFile, File(description='Audio or video file to process')]): Uploaded audio or video file.
+        document_id (Annotated[str | None, Form(description='UUID of the source document; the job id if omitted')]): Ingest's identifier of the document.
+        trace_id (Annotated[str | None, Form(description='UUID of the pipeline run; the job id if omitted')]): Identifier of the pipeline run.
         enable_diarization (Annotated[bool, Form(description='Enable speaker diarization')]): Whether to identify speakers.
         enable_summarization (Annotated[bool, Form(description='Ask the vendor for a summary (English only)')]): Whether to generate a summary.
         language (Annotated[str | None, Form(description="Language code (e.g., 'en', 'es') or 'multi'")]): Language of the recording.
         provider (Annotated[str | None, Form(description='Speech-to-text vendor, deepgram or elevenlabs')]): Vendor to use.
         keyterms (Annotated[list[str] | None, Form(description='Names and terms to expect; repeat or separate by commas')]): Terms the vendor should expect.
-        callback_url (Annotated[str | None, Form(description='Webhook URL, stored for completion notification')]): Stored with the job; nothing is sent yet.
+        callback_url (Annotated[str | None, Form(description='Where to POST each status change. The host must be one the operator allows.')]): Receives a POST at each state change.
+        cross_check (Annotated[bool, Form(description='Also send the audio to the second vendor, at a second fee, and list in review.json where the two transcripts differ')]): Whether to ask the second vendor too.
 
     Returns:
         ProcessAudioResponse: ProcessAudioResponse with job_id and status URL.
@@ -380,16 +507,22 @@ async def process_audio(
     chosen_language, chosen_provider, terms = _resolve_options(
         language, provider, keyterms
     )
+    callback = _resolve_callback(callback_url)
 
     job_id = str(uuid.uuid4())
+    document = _resolve_identifier(document_id, "document_id", job_id)
+    trace = _resolve_identifier(trace_id, "trace_id", job_id)
     logger.info(
         "audio_upload_received",
         job_id=job_id,
+        document_id=document,
+        trace_id=trace,
         content_type=file.content_type,
         provider=chosen_provider,
         enable_diarization=enable_diarization,
         enable_summarization=enable_summarization,
         keyterm_count=len(terms),
+        cross_check=cross_check,
     )
 
     temp_dir = Path(settings.audio_temp_dir)
@@ -426,9 +559,12 @@ async def process_audio(
             enable_diarization=enable_diarization,
             enable_summarization=enable_summarization,
             language=chosen_language,
-            callback_url=callback_url,
+            callback_url=callback,
             provider=chosen_provider,
             keyterms=terms,
+            document_id=document,
+            trace_id=trace,
+            cross_check=cross_check,
         )
 
         # Persist the job record to the shared store (single source of truth
@@ -453,19 +589,33 @@ async def process_audio(
         }
         store = get_job_store(request)
         await store.create(job_id, record)
+        callbacks = _callbacks(request)
+        values = job_input.model_dump(mode="json")
+        # Before the queue has the job, so that the worker's first callback is
+        # not likely to arrive ahead of this one.
+        callbacks.notify(job_id, values, JobStatus.QUEUED, percent=0)
 
         try:
             await _maybe_enqueue(request, job_id)
         except Exception:
             # Mark the orphaned record FAILED, then surface the error.
-            _ = await store.transition(
+            failure = "Failed to enqueue job for processing"
+            if await store.transition(
                 job_id,
                 from_statuses=NON_TERMINAL_STATUSES,
                 to_status=JobStatus.FAILED.value,
-                error="Failed to enqueue job for processing",
+                error=failure,
                 error_code=ErrorCode.INTERNAL_ERROR.value,
                 completed_at=datetime.now(UTC).isoformat(),
-            )
+            ):
+                callbacks.notify(
+                    job_id,
+                    values,
+                    JobStatus.FAILED,
+                    percent=100,
+                    error_code=ErrorCode.INTERNAL_ERROR.value,
+                    message=failure,
+                )
             raise
 
         logger.info(
@@ -524,7 +674,9 @@ async def _load_job(request: Request, job_id: str) -> JobRecord:
             f"Job not found: {job_id}",
             RequestErrorCode.NOT_FOUND,
         )
-    return await fail_if_lost(job_id, job, store, _arq_pool(request))
+    return await fail_if_lost(
+        job_id, job, store, _arq_pool(request), _callbacks(request)
+    )
 
 
 def _require_completed(job: JobRecord) -> None:
@@ -591,9 +743,12 @@ async def get_job_status(
             updated_at=_parse_iso(values.get("updated_at")) or created_at,
         )
 
+    document, trace = _identifiers(job)
     return JobStatusResponse(
         job_id=uuid.UUID(job_id),
         status=JobStatus(str(job["status"])),
+        document_id=document,
+        trace_id=trace,
         progress=progress,
         result_url=result_url,
         error=str(job["error"]) if job.get("error") else None,
@@ -649,9 +804,12 @@ async def get_job_results(
         if files.path(job_id, name) is not None
     }
 
+    document, trace = _identifiers(job)
     return JobResultsResponse(
         job_id=job_id,
         status=JobStatus.COMPLETED,
+        document_id=document,
+        trace_id=trace,
         processing=ProcessingTimes(
             created_at=_parse_iso(job.get("created_at")),
             completed_at=_parse_iso(job.get("completed_at")),
@@ -660,6 +818,7 @@ async def get_job_results(
         quality=result.quality,
         artifacts=artifacts,
         result=result,
+        cross_check=result.cross_check,
     )
 
 

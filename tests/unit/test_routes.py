@@ -20,6 +20,7 @@ import anyio.to_thread
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 
 from audio_processor.api import app, routes
 from audio_processor.api.routes import ARTIFACT_KEYS, _get_job_store
@@ -35,6 +36,7 @@ from audio_processor.core.models import (
     QualityLevel,
 )
 from audio_processor.services.audio_converter import AudioConverter, AudioInfo
+from audio_processor.services.callbacks import CallbackSender
 
 if TYPE_CHECKING:
     from unittest.mock import NonCallableMagicMock
@@ -50,6 +52,8 @@ def client() -> TestClient:
 def isolate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Give each test an empty store and its own directories."""
     _get_job_store().clear()
+    # A callback sender belongs to the event loop of the request that made it.
+    monkeypatch.setattr(app.state, "callbacks", None, raising=False)
     monkeypatch.setattr(settings, "audio_temp_dir", str(tmp_path / "temp"))
     monkeypatch.setattr(settings, "artifact_dir", str(tmp_path / "artifacts"))
 
@@ -208,6 +212,10 @@ class TestProcessAudioRoute:
         self, client: TestClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(settings, "asr_keyterms", "Hortense")
+        monkeypatch.setattr(settings, "callback_allowed_hosts", "example.org")
+        monkeypatch.setattr(settings, "callback_secret", SecretStr("s" * 16))
+        notify = create_autospec(CallbackSender.notify)
+        monkeypatch.setattr(CallbackSender, "notify", notify)
 
         response = _upload(client, callback_url="https://example.org/done")
 
@@ -223,6 +231,7 @@ class TestProcessAudioRoute:
         assert options["provider"] == "deepgram"
         assert options["keyterms"] == ["Hortense"]
         assert options["callback_url"] == "https://example.org/done"
+        notify.assert_called_once()
         assert _uploads() == [f"{job_id}.input.wav"]
         # The record names the file only; both processes know the directory.
         assert options["file_path"] == f"{job_id}.input.wav"
@@ -533,3 +542,91 @@ async def test_health_answers_while_an_upload_is_probed(
 
     assert health.status_code == 200
     assert still_probing
+
+
+@pytest.mark.usefixtures("converter")
+class TestPipelineIdentifiers:
+    """document_id and trace_id, as the Ingest contract sends them."""
+
+    def test_stores_and_reports_the_callers_identifiers(
+        self, client: TestClient
+    ) -> None:
+        document, trace = str(uuid.uuid4()), str(uuid.uuid4())
+
+        response = _upload(client, document_id=document.upper(), trace_id=trace)
+
+        assert response.status_code == 202
+        job_id = response.json()["job_id"]
+        options = _get_job_store()[job_id]["input"]
+        assert (options["document_id"], options["trace_id"]) == (document, trace)
+        status = client.get(f"/api/v1/status/{job_id}").json()
+        assert (status["document_id"], status["trace_id"]) == (document, trace)
+
+    def test_the_job_id_stands_in_for_an_identifier_not_sent(
+        self, client: TestClient
+    ) -> None:
+        response = _upload(client, trace_id="  ")
+
+        job_id = response.json()["job_id"]
+        status = client.get(f"/api/v1/status/{job_id}").json()
+        assert status["document_id"] == status["trace_id"] == job_id
+
+    @pytest.mark.parametrize(
+        "written",
+        [
+            "12345678-ABCD-4bcd-9abc-123456789ABC",
+            "12345678abcd4bcd9abc123456789abc",  # pragma: allowlist secret
+            "urn:uuid:12345678-abcd-4bcd-9abc-123456789abc",
+            "{12345678-abcd-4bcd-9abc-123456789abc}",
+        ],
+    )
+    def test_takes_the_usual_ways_of_writing_a_uuid(
+        self, client: TestClient, written: str
+    ) -> None:
+        response = _upload(client, document_id=written)
+
+        assert response.status_code == 202, response.json()
+        stored = _get_job_store()[response.json()["job_id"]]["input"]["document_id"]
+        assert stored == "12345678-abcd-4bcd-9abc-123456789abc"
+
+    @pytest.mark.parametrize("field", ["document_id", "trace_id"])
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "doc-42/secret",
+            # uuid.UUID reads these as an identifier nobody sent.
+            "+1234567812341234123412345678901",
+            "1234_567812341234123412345678901",
+            "{{{12345678-1234-1234-1234-123456789012",
+        ],
+    )
+    def test_refuses_an_identifier_that_is_no_uuid_before_touching_the_file(
+        self,
+        client: TestClient,
+        converter: NonCallableMagicMock,
+        field: str,
+        value: str,
+    ) -> None:
+        response = _upload(client, **{field: value})
+
+        assert response.status_code == 422
+        assert response.json() == {
+            "detail": f"{field} must be a UUID",
+            "error_code": "INVALID_REQUEST",
+        }
+        assert converter.validate_file.call_count == 0
+        assert _uploads() == []
+        assert _records() == []
+
+    def test_results_carry_the_identifiers(self, client: TestClient) -> None:
+        document = str(uuid.uuid4())
+        job_id = _record(
+            JobStatus.COMPLETED,
+            input={"document_id": document, "trace_id": "not-kept"},
+            result=_job_result("transcript.txt"),
+        )
+
+        results = client.get(f"/api/v1/results/{job_id}").json()
+
+        assert results["document_id"] == document
+        assert results["trace_id"] is None

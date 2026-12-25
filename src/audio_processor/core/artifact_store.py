@@ -42,6 +42,41 @@ ARTIFACT_CONTENT_TYPES: Final[Mapping[str, str]] = MappingProxyType(
 _JOB_ID: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 
 
+def _require_artifact_names(artifacts: Mapping[str, str]) -> None:
+    """Refuse any file name that is not an artifact's.
+
+    Args:
+        artifacts (Mapping[str, str]): File name to content.
+
+    Raises:
+        ValueError: If a name is not an artifact name.
+    """
+    unknown = sorted(set(artifacts) - set(ARTIFACT_CONTENT_TYPES))
+    if unknown:
+        msg = f"Not artifact names: {', '.join(unknown)}"
+        raise ValueError(msg)
+
+
+def write_artifacts(directory: Path, artifacts: Mapping[str, str]) -> tuple[str, ...]:
+    """Write output files into a folder, each one whole or not at all.
+
+    A name that is not an artifact name is refused with ``ValueError`` before
+    anything is written.
+
+    Args:
+        directory (Path): Existing folder.
+        artifacts (Mapping[str, str]): File name to content. Only names in
+            ``ARTIFACT_CONTENT_TYPES`` are accepted.
+
+    Returns:
+        tuple[str, ...]: The names written.
+    """
+    _require_artifact_names(artifacts)
+    for name, content in artifacts.items():
+        write_atomic(directory / name, content.encode("utf-8"))
+    return tuple(artifacts)
+
+
 class ArtifactStore:
     """Files of jobs under one root folder.
 
@@ -105,6 +140,9 @@ class ArtifactStore:
     def write(self, job_id: str, artifacts: Mapping[str, str]) -> tuple[str, ...]:
         """Write the output files of a job, each one whole or not at all.
 
+        A name that is not an artifact name is refused with ``ValueError``
+        before the job's folder is made.
+
         Args:
             job_id (str): Job identifier.
             artifacts (Mapping[str, str]): File name to content. Only names in
@@ -112,18 +150,9 @@ class ArtifactStore:
 
         Returns:
             tuple[str, ...]: The names written.
-
-        Raises:
-            ValueError: If a name is not an artifact name.
         """
-        unknown = sorted(set(artifacts) - set(ARTIFACT_CONTENT_TYPES))
-        if unknown:
-            msg = f"Not artifact names: {', '.join(unknown)}"
-            raise ValueError(msg)
-        directory = self.make_job_dir(job_id)
-        for name, content in artifacts.items():
-            write_atomic(directory / name, content.encode("utf-8"))
-        return tuple(artifacts)
+        _require_artifact_names(artifacts)
+        return write_artifacts(self.make_job_dir(job_id), artifacts)
 
     def remove_partial_files(self, job_id: str) -> None:
         """Delete the output files of a job that a kill left half written.

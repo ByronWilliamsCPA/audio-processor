@@ -63,6 +63,13 @@ x-service-environment: &service-environment
   RATE_LIMIT_ENABLED:
   RATE_LIMIT_REQUESTS:
   RATE_LIMIT_WINDOW_SECONDS:
+  PUBLIC_BASE_URL:
+  # Status callbacks. Without allowed hosts, none are sent.
+  CALLBACK_ALLOWED_HOSTS:
+  CALLBACK_SECRET:
+  CALLBACK_ALLOW_HTTP:
+  CALLBACK_TIMEOUT_SECONDS:
+  CALLBACK_MAX_ATTEMPTS:
 
 x-app: &app
   image: audio_processor:${VERSION:-latest}

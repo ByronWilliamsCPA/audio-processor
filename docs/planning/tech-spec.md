@@ -206,7 +206,10 @@ does not exist.
 | `enable_summarization` | `false` (target; see [ADR-005](./adr/adr-005-asr-provider-strategy.md)) | Ask the vendor for a summary |
 | `language` | `en` | Language code |
 | `keyterms` | none (target) | Names and jargon to expect. May be repeated |
-| `callback_url` | none | Where to send status updates (accepted today, used from WP7) |
+| `document_id` | the job id | Ingest's identifier of the document, a UUID |
+| `trace_id` | the job id | Identifier of the pipeline run, a UUID |
+| `callback_url` | none | Receives a POST at each state change; only hosts the operator allows ([ADR-012](./adr/adr-012-pipeline-connection-command-line-and-cross-check.md)) |
+| `cross_check` | `false` | Also ask the second vendor and list the differences in `review.json` ([ADR-010](./adr/adr-010-human-review-aids.md)) |
 
 The server creates the job id. Priority and language detection are not supported.
 
@@ -250,13 +253,17 @@ The server creates the job id. Priority and language detection are not supported
 
 ### Commands
 
-Today the command line offers only `hello` and `config`. The `process` and `status` commands described in version 1.0 of
-this page were never built.
+The `status` command described in version 1.0 of this page was never built.
 
 | Command | Purpose | State |
 | --------- | --------- | --------- |
 | `audio_processor config` | Show configuration | Exists |
-| `audio_processor process` | Process one local file without Redis | Planned in WP7 |
+| `audio_processor process FILE -o DIR` | Process one local file without Redis | Exists |
+
+`process` takes `--provider`, `--keyterm`, `--language`, `--summary` and `--cross-check`. A rerun into the same directory
+does not pay again, and another recording or other options are refused. Exit status is 0, 1 for a failure, or 3 when the
+transcript was written but the cross-check could not be done
+([ADR-012](./adr/adr-012-pipeline-connection-command-line-and-cross-check.md)).
 
 ## 6. Security
 
@@ -306,7 +313,10 @@ this page were never built.
 | `OUTCOME_UNKNOWN` | 502 | A paid call was started and no answer was saved. A person decides what to do |
 | `INTERNAL_ERROR` | 500 | Unexpected failure |
 
-Callbacks to Ingest use the contract's names `DEEPGRAM_ERROR` and `DEEPGRAM_TIMEOUT` when the vendor is Deepgram.
+Callbacks to Ingest use the contract's names `DEEPGRAM_ERROR` and `DEEPGRAM_TIMEOUT` when the vendor is Deepgram. The full
+mapping of states and codes, the `X-Callback-Secret` header and the delivery rules are in
+[ADR-012](./adr/adr-012-pipeline-connection-command-line-and-cross-check.md). A refused `callback_url` is answered with 422
+and `CALLBACKS_DISABLED` or `CALLBACK_URL_NOT_ALLOWED`.
 
 ### Logging
 

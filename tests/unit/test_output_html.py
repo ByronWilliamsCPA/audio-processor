@@ -11,8 +11,10 @@ from typing import Any
 import pytest
 
 from audio_processor.core.models import UtteranceKind
-from audio_processor.services.html_transcript import CSS, language_tag
+from audio_processor.services.html_transcript import CSS, language_tag, render_html
+from audio_processor.services.review import build_review
 from audio_processor.services.transcript_formatter import render_artifacts
+from audio_processor.services.turns import merge_turns, prepared_result, speaker_labels
 
 from .output_factories import (
     make_context,
@@ -278,7 +280,20 @@ def test_words_only_the_second_engine_heard_link_past_a_sound():
         provider="elevenlabs",
     )
 
-    page = html_of(primary, secondary_result=second)
+    # The pipeline gives the page the list without a second vendor (ADR-012),
+    # so the renderer is handed the other list directly.
+    context = make_context(secondary_result=second)
+    prepared = prepared_result(primary, context.audio_duration_seconds)
+    page = render_html(
+        prepared,
+        context,
+        merge_turns(prepared.utterances),
+        speaker_labels(prepared),
+        build_review(prepared, context),
+    )
 
     checks = page.split('<h2 id="checks">', 1)[1]
     assert re.findall(r'href="#(t\d+)"', checks) == ["t0"]
+    assert "Second engine:" in checks
+    # And through the pipeline the second vendor leaves no trace on the page.
+    assert html_of(primary, secondary_result=second) == html_of(primary)

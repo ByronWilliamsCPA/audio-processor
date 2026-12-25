@@ -27,6 +27,7 @@ from audio_processor.jobs import housekeeping
 from audio_processor.jobs.audio_tasks import process_audio_job
 from audio_processor.jobs.deadline import JOB_TIMEOUT_GRACE_SECONDS
 from audio_processor.jobs.queue import deserialize_job, enqueue_task, serialize_job
+from audio_processor.services.callbacks import CallbackSender
 from audio_processor.utils.logging import get_logger, setup_logging
 
 if TYPE_CHECKING:
@@ -55,20 +56,26 @@ async def startup(ctx: dict[str, object]) -> None:
     store = RedisJobStore(cast("Redis", ctx["redis"]))
     ctx["job_store"] = store
     ctx["stage_limiter"] = anyio.CapacityLimiter(settings.worker_max_jobs)
+    callbacks = CallbackSender()
+    ctx["callbacks"] = callbacks
     # A crash leaves jobs and files behind that no job will ever settle.
     temp_dir = Path(settings.audio_temp_dir)
     pool = cast("ArqRedis", ctx["redis"])
-    await housekeeping.tidy(temp_dir, store, pool)
+    await housekeeping.tidy(temp_dir, store, pool, callbacks)
     ctx["housekeeping"] = asyncio.create_task(
         housekeeping.keep_tidy(
-            temp_dir, store, pool, interval_seconds=housekeeping.INTERVAL_SECONDS
+            temp_dir,
+            store,
+            pool,
+            interval_seconds=housekeeping.INTERVAL_SECONDS,
+            callbacks=callbacks,
         )
     )
     logger.info("worker_starting", max_jobs=settings.worker_max_jobs)
 
 
 async def shutdown(ctx: dict[str, object]) -> None:
-    """Stop the housekeeping of a worker process that is ending.
+    """Stop the housekeeping of an ending worker and send what is queued.
 
     Args:
         ctx (dict[str, object]): Context shared with every job.
@@ -78,6 +85,9 @@ async def shutdown(ctx: dict[str, object]) -> None:
         _ = task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await task
+    callbacks = cast("CallbackSender | None", ctx.pop("callbacks", None))
+    if callbacks is not None:
+        await callbacks.drain()
     logger.info("worker_stopping")
 
 

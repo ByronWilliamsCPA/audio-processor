@@ -18,6 +18,7 @@ from audio_processor.api.routes import router as audio_router
 from audio_processor.api.upload_guard import UploadGuardMiddleware
 from audio_processor.core.config import settings
 from audio_processor.jobs.queue import deserialize_job, serialize_job
+from audio_processor.services.callbacks import CallbackSender
 from audio_processor.utils.logging import get_logger, setup_logging
 
 if TYPE_CHECKING:
@@ -34,7 +35,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     Logging is set up first, so that nothing later can print a credential. When the Redis job-store backend is configured, opens an ARQ pool and
     attaches a shared :class:`RedisJobStore` to ``app.state`` so the API and the
     worker observe the same job state, then enqueues submitted jobs through it.
-    For the default in-memory backend this is a no-op (no Redis connection).
+    For the default in-memory backend no Redis connection is made. Callbacks
+    still being sent are given a moment to finish when the application stops.
 
     Args:
         app (FastAPI): The FastAPI application.
@@ -62,9 +64,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.arq_pool = arq_pool
         app.state.job_store = RedisJobStore(arq_pool)
         logger.info("redis_job_store_initialized")
+    callbacks = CallbackSender()
+    app.state.callbacks = callbacks
     try:
         yield
     finally:
+        await callbacks.drain()
         if arq_pool is not None:
             await arq_pool.aclose()
             logger.info("redis_job_store_closed")

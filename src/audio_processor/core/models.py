@@ -349,6 +349,8 @@ class ArtifactContext(BaseModel):
         review_budget_seconds (float): Listening time the review queue targets.
         secondary_result (TranscriptionResult | None): Second vendor's result,
             when a cross-check was requested.
+        cross_check_failure (str | None): Why a requested cross-check has no
+            second transcript, safe to show.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -365,6 +367,7 @@ class ArtifactContext(BaseModel):
     keyterms: tuple[str, ...] = ()
     review_budget_seconds: float = Field(default=600.0, ge=0.0)
     secondary_result: TranscriptionResult | None = None
+    cross_check_failure: str | None = None
 
 
 # =============================================================================
@@ -387,6 +390,12 @@ class AudioJobInput(BaseModel):
         callback_url (str | None): Optional webhook URL for completion notification.
         provider (str | None): Speech-to-text vendor; None uses the default.
         keyterms (tuple[str, ...]): Names and terms the vendor should expect.
+        document_id (str | None): Ingest's identifier of the document, as a
+            UUID. The job identifier stands in when the caller sent none.
+        trace_id (str | None): Identifier of the pipeline run, as a UUID, with
+            the same stand-in.
+        cross_check (bool): Whether to also ask the second vendor and list the
+            differences in review.json.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -401,6 +410,9 @@ class AudioJobInput(BaseModel):
     callback_url: str | None = None
     provider: str | None = None
     keyterms: tuple[str, ...] = ()
+    document_id: str | None = None
+    trace_id: str | None = None
+    cross_check: bool = False
 
 
 class AudioJobProgress(BaseModel):
@@ -492,6 +504,9 @@ class JobStatusResponse(BaseModel):
     Attributes:
         job_id (UUID): Job identifier.
         status (JobStatus): Current status.
+        document_id (UUID | None): Ingest's identifier of the document. None
+            only for a job stored before identifiers were kept.
+        trace_id (UUID | None): Identifier of the pipeline run, likewise.
         progress (AudioJobProgress | None): Progress information (if processing).
         result_url (str | None): URL to fetch results (if completed).
         error (str | None): Error message (if failed).
@@ -504,6 +519,8 @@ class JobStatusResponse(BaseModel):
 
     job_id: UUID
     status: JobStatus
+    document_id: UUID | None = None
+    trace_id: UUID | None = None
     progress: AudioJobProgress | None = None
     result_url: str | None = None
     error: str | None = None
@@ -553,6 +570,35 @@ class JobTranscription(BaseModel):
     reused_saved_response: bool
 
 
+class JobCrossCheck(BaseModel):
+    """What happened with the second vendor of a job that asked for one.
+
+    What the two transcripts differ in is in the job's review.json.
+
+    Attributes:
+        model_config: Pydantic model configuration.
+        provider (str): The second vendor.
+        transcribed (bool): Whether its transcript was obtained.
+        model (str | None): Its model.
+        cost_usd (Decimal | None): Cost of its call.
+        vendor_requests (int | None): Requests this run sent to it.
+        reused_saved_response (bool | None): Whether a saved response was used.
+        error_code (str | None): Why there is no transcript.
+        error (str | None): The same in words, safe to show.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    provider: str
+    transcribed: bool
+    model: str | None = None
+    cost_usd: Decimal | None = None
+    vendor_requests: int | None = None
+    reused_saved_response: bool | None = None
+    error_code: str | None = None
+    error: str | None = None
+
+
 class JobResult(BaseModel):
     """Summary of a completed job, stored in the job record.
 
@@ -561,6 +607,8 @@ class JobResult(BaseModel):
         transcription (JobTranscription): Facts about the transcript.
         quality (AudioQualityMetrics): Measurements of the audio.
         artifacts (tuple[str, ...]): Names of the output files written.
+        cross_check (JobCrossCheck | None): The second vendor's part; None
+            unless the job asked for a cross-check.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -568,3 +616,4 @@ class JobResult(BaseModel):
     transcription: JobTranscription
     quality: AudioQualityMetrics
     artifacts: tuple[str, ...]
+    cross_check: JobCrossCheck | None = None

@@ -42,9 +42,9 @@ flowchart LR
 ## Data flow
 
 1. `POST /api/v1/process` takes a multipart upload (`file`, `enable_diarization`, `enable_summarization`, `language`,
-   `callback_url`). The API streams it to a temp file, validates it with `AudioConverter.validate_file`, stores a job
-   record in Redis, and returns 202 with a job ID. When `auth_required` is true, every route under `/api/v1` requires an `X-API-Key`
-   header.
+   `document_id`, `trace_id`, `callback_url`, `cross_check`, and others). The API streams it to a temp file, validates it
+   with `AudioConverter.validate_file`, stores a job record in Redis, and returns 202 with a job ID. When `auth_required`
+   is true, every route under `/api/v1` requires an `X-API-Key` header.
 2. The ARQ worker (`process_audio_job`) converts the audio with FFmpeg, runs `QualityAssessor`, and transcribes with
    Deepgram (skipped with a warning if no API key is configured).
 3. When transcription returns a result, the worker attempts to generate the artifacts through `ArtifactGenerator`:
@@ -52,14 +52,18 @@ flowchart LR
    `TranscriptFormatter` and `DOMBuilder` are reached through `ArtifactGenerator`.
 4. State and result are written to the Redis job store, along with any generated artifact text. Clients poll
    `GET /api/v1/status/{job_id}`, then read `GET /api/v1/results/{job_id}` and `GET /api/v1/artifacts/{job_id}/{artifact_name}`.
+5. For a job with a `callback_url`, each state change is also posted to it (`services/callbacks.py`,
+   [ADR-012](../../../planning/adr/adr-012-pipeline-connection-command-line-and-cross-check.md)). Only hosts the operator
+   lists are allowed.
+6. `audio_processor process` runs the same stages on one local file, without the API or Redis.
 
 ## Inputs and outputs
 
 | Direction | Today (code) | Pipeline contract |
 | --- | --- | --- |
 | Input | HTTP multipart upload | Audio or video from `{trace_id}/00-source/` in object storage |
-| Output | Docling DOM and transcript text artifacts served over HTTP from Redis | `TranscriptMetadata.json` in `{trace_id}/02-transcribed/`, with `source_track: "audio"` and the pre-assembled DOM |
-| Status | Polling endpoints | Callback to Ingest |
+| Output | `TranscriptMetadata.json`, Docling DOM and transcript files, served over HTTP | `TranscriptMetadata.json` in `{trace_id}/02-transcribed/`, with `source_track: "audio"` and the pre-assembled DOM |
+| Status | Polling endpoints, and a callback when the job names an allowed `callback_url` | Callback to Ingest |
 
 Contracts: `ingest-prepare-audio-contract.md` and `prepare-audio-unify-contract.md` in
 [image-preprocessing-detector](https://github.com/williaby/image-preprocessing-detector) under
@@ -68,11 +72,10 @@ Contracts: `ingest-prepare-audio-contract.md` and `prepare-audio-unify-contract.
 ## Interface-contract mismatch (noted, not fixed here)
 
 - The Ingest contract expects Prepare-Audio to call back to a `rag-processor` route
-  `/api/v1/jobs/{trace_id}/status`. `rag-processor` does not have that route, and this service has no `trace_id`.
-- `callback_url` is a free-form webhook field. It is accepted and stored on the job input, but a search of `src/`
-  finds no code that sends a request to it.
-- The service reads uploads over HTTP and keeps results in Redis. It does not read from `00-source/` or write
-  `02-transcribed/`, and no code produces `TranscriptMetadata.json`.
+  `/api/v1/jobs/{trace_id}/status`. `rag-processor` did not have that route when this page was first written. The
+  service now sends the contract's body to whatever allowed `callback_url` the job names.
+- The service reads uploads over HTTP and keeps files on its own disk. It does not read from `00-source/` or write
+  `02-transcribed/`; object storage waits for the owner to choose one.
 
 ## Status
 
@@ -84,10 +87,11 @@ Contracts: `ingest-prepare-audio-contract.md` and `prepare-audio-unify-contract.
 | Deepgram transcription with diarization | Built | `services/deepgram_client.py` |
 | Transcript formats and Docling DOM | Built | via `ArtifactGenerator` |
 | `AudioConditioner`, `VADProcessor` | Built, not wired | no callers in `src/`; ADR-002 expects them before ASR (audit ARCH-03) |
-| `callback_url` delivery | Not built | field stored only |
-| `TranscriptMetadata.json` | Not built | no producer in `src/` |
+| `callback_url` delivery, `document_id`, `trace_id` | Built | `services/callbacks.py`, ADR-012 |
+| `TranscriptMetadata.json` | Built | written with the other artifacts (ADR-009) |
+| Command line for one local file | Built | `audio_processor process`, `jobs/local.py` |
+| Second-vendor cross-check | Built, off by default | `cross_check`, findings in `review.json` |
 | Object storage I/O (`00-source/`, `02-transcribed/`) | Not built | no storage client in `src/` |
-| Ingest status callback, `trace_id` | Not built | see mismatch above |
 
 The audit in `docs/audit/2026-05-29/00-final-report.md` lists `DOMBuilder` and `TranscriptFormatter` as having no
 production callers. The code now reaches both through `ArtifactGenerator`, so only the conditioner and VAD remain
