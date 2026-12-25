@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, cast
 
 from fastapi import HTTPException, status
 from fastapi.exceptions import RequestValidationError
@@ -173,9 +173,8 @@ async def _handle_http_error(request: Request, exc: Exception) -> JSONResponse:
         JSONResponse: The response.
     """
     _ = request
-    if not isinstance(exc, StarletteHTTPException):  # pragma: no cover
-        raise exc
-    return http_error_response(exc)
+    # Starlette only hands a handler the class it was registered for.
+    return http_error_response(cast("StarletteHTTPException", exc))
 
 
 async def _handle_project_error(request: Request, exc: Exception) -> JSONResponse:
@@ -188,15 +187,14 @@ async def _handle_project_error(request: Request, exc: Exception) -> JSONRespons
     Returns:
         JSONResponse: The response.
     """
-    if not isinstance(exc, ProjectBaseError):  # pragma: no cover
-        raise exc
+    error = cast("ProjectBaseError", exc)
     logger.warning(
         "request_failed",
         path=request.url.path,
-        error_type=type(exc).__name__,
-        error_code=exc.error_code,
+        error_type=type(error).__name__,
+        error_code=error.error_code,
     )
-    return project_error_response(exc)
+    return project_error_response(error)
 
 
 async def _handle_invalid_request(request: Request, exc: Exception) -> JSONResponse:
@@ -210,11 +208,9 @@ async def _handle_invalid_request(request: Request, exc: Exception) -> JSONRespo
         JSONResponse: The invalid fields, without the values that were sent.
     """
     _ = request
-    if not isinstance(exc, RequestValidationError):  # pragma: no cover
-        raise exc
     problems = [
         {"loc": list(error["loc"]), "msg": error["msg"], "type": error["type"]}
-        for error in exc.errors()
+        for error in cast("RequestValidationError", exc).errors()
     ]
     return error_response(
         status.HTTP_422_UNPROCESSABLE_CONTENT,

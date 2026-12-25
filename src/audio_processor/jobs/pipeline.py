@@ -67,9 +67,10 @@ def prepare_audio(
         tuple[PreparedAudio, str]: The prepared file and the upload's SHA-256.
 
     Raises:
-        AudioProcessorError: If the upload is gone or cannot be converted.
+        AudioProcessorError: If the upload is gone.
         JobTimeoutError: If the budget ran out.
-        ValidationError: If the upload is not usable audio.
+        ProjectBaseError: If the upload is not usable audio or cannot be
+            converted.
     """
     target = work_dir(temp_dir, job_id)
     try:

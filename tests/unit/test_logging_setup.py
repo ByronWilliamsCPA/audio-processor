@@ -36,7 +36,7 @@ try:
 except RuntimeError:
     logging.getLogger("arq.worker").exception("stdlib failure %s", el)
 logging.getLogger("uvicorn.error").error("Authorization: Token %s", "zzzzzzzzzzzz")
-logging.getLogger("arq.worker").info("redis at %s", "redis://user:pw-hidden@host:1/0")
+logging.getLogger("arq.worker").info("redis at %s", "redis://user:pw-hidden@host:1/0")  # pragma: allowlist secret
 logging.getLogger("third.party").info("POST /x?api_key=%s done", dg)
 """
 
@@ -45,9 +45,9 @@ logging.getLogger("third.party").info("POST /x?api_key=%s done", dg)
 def test_no_secret_reaches_the_output(mode: str) -> None:
     environment = {
         "PATH": "",
-        "DEEPGRAM_API_KEY": "dg-secret-1234567890",
-        "ELEVENLABS_API_KEY": "el-secret-abcdefghij",
-        "API_KEYS": "ak-99999999",
+        "DEEPGRAM_API_KEY": "dg-secret-1234567890",  # pragma: allowlist secret
+        "ELEVENLABS_API_KEY": "el-secret-abcdefghij",  # pragma: allowlist secret
+        "API_KEYS": "ak-99999999",  # pragma: allowlist secret
         "COLUMNS": "400",
     }
 

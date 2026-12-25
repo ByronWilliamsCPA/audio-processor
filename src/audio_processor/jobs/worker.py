@@ -74,7 +74,7 @@ class WorkerSettings:
     """Configuration the ``arq`` command reads.
 
     Attributes:
-        functions: Jobs the worker runs.
+        functions (ClassVar[list[object]]): Jobs the worker runs.
         redis_settings: Where the queue is.
         max_jobs: Jobs run at the same time.
         job_timeout: When arq cancels a job. Longer than the job's own budget,

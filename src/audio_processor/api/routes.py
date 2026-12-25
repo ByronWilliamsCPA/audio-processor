@@ -270,6 +270,9 @@ def _resolve_options(
 ) -> tuple[str, str, tuple[str, ...]]:
     """Fill in defaults and refuse options no vendor request could use.
 
+    Key terms over the limits raise ``ValidationError`` from
+    ``parse_keyterms``, which is answered with 422.
+
     Args:
         language (str | None): Requested language; None uses the setting.
         provider (str | None): Requested vendor; None uses the setting.
@@ -281,7 +284,6 @@ def _resolve_options(
 
     Raises:
         CodedHTTPError: 422 for an unknown vendor or a malformed language.
-        ValidationError: For key terms over the limits (answered with 422).
     """
     chosen_language = (language or "").strip() or settings.asr_language
     if not _LANGUAGE.fullmatch(chosen_language):
@@ -333,7 +335,7 @@ async def process_audio(
     ] = None,
     provider: Annotated[
         str | None,
-        Form(description="Speech-to-text vendor: deepgram or elevenlabs"),
+        Form(description="Speech-to-text vendor, deepgram or elevenlabs"),
     ] = None,
     keyterms: Annotated[
         list[str] | None,
@@ -355,7 +357,7 @@ async def process_audio(
         enable_diarization (Annotated[bool, Form(description='Enable speaker diarization')]): Whether to identify speakers.
         enable_summarization (Annotated[bool, Form(description='Ask the vendor for a summary (English only)')]): Whether to generate a summary.
         language (Annotated[str | None, Form(description="Language code (e.g., 'en', 'es') or 'multi'")]): Language of the recording.
-        provider (Annotated[str | None, Form(description='Speech-to-text vendor: deepgram or elevenlabs')]): Vendor to use.
+        provider (Annotated[str | None, Form(description='Speech-to-text vendor, deepgram or elevenlabs')]): Vendor to use.
         keyterms (Annotated[list[str] | None, Form(description='Names and terms to expect; repeat or separate by commas')]): Terms the vendor should expect.
         callback_url (Annotated[str | None, Form(description='Webhook URL, stored for completion notification')]): Stored with the job; nothing is sent yet.
 

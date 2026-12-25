@@ -173,6 +173,7 @@ class _Attempt:
         Raises:
             JobTimeoutError: If the budget ran out. The thread is left to end by
                 itself.
+            TimeoutError: If the stage itself timed out within the budget.
         """
         try:
             with anyio.fail_after(self.deadline.remaining()):

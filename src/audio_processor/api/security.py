@@ -89,12 +89,11 @@ async def require_api_key(
 ) -> None:
     """Authenticate a request via the ``X-API-Key`` header.
 
+    ``check_api_key`` answers 500 if auth is required but no keys are
+    configured, and 401 if the key is missing or invalid.
+
     Args:
         x_api_key (Annotated[str | None, Header(alias=API_KEY_HEADER)]): Value of the ``X-API-Key`` request header, if present.
-
-    Raises:
-        HTTPException: 500 if auth is required but no keys are configured;
-            401 if the key is missing or invalid.
     """
     check_api_key(x_api_key)
 

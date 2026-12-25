@@ -6,7 +6,7 @@ so those checks have to sit in front of it, as ASGI middleware.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, NoReturn
 
 from fastapi import HTTPException, status
 from starlette.datastructures import Headers
@@ -23,13 +23,13 @@ if TYPE_CHECKING:
 MULTIPART_OVERHEAD_BYTES: Final = 256 * 1024
 
 
-def _too_large() -> CodedHTTPError:
-    """Build the error of an upload over the size limit.
+def _refuse_size() -> NoReturn:
+    """Refuse an upload over the size limit.
 
-    Returns:
+    Raises:
         CodedHTTPError: 413 with ``FILE_TOO_LARGE``.
     """
-    return CodedHTTPError(
+    raise CodedHTTPError(
         status.HTTP_413_CONTENT_TOO_LARGE,
         f"File too large. Maximum size is {settings.audio_max_file_size_mb} MB",
         ErrorCode.FILE_TOO_LARGE,
@@ -73,7 +73,7 @@ class UploadGuardMiddleware:
             check_api_key(headers.get(API_KEY_HEADER))
             declared = headers.get("content-length", "")
             if declared.isdigit() and int(declared) > limit:
-                raise _too_large()
+                _refuse_size()
         except HTTPException as exc:
             await http_error_response(exc)(scope, receive, send)
             return
@@ -88,7 +88,7 @@ class UploadGuardMiddleware:
                 # A declared length can be absent or untrue. FastAPI passes an
                 # HTTPException raised while it reads the body to its handler.
                 if read > limit:
-                    raise _too_large()
+                    _refuse_size()
             return message
 
         await self.app(scope, counted, send)
