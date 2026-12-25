@@ -554,7 +554,8 @@ def _second_opinion(
         transcript and any note about why it was not used.
     """
     if context.secondary_result is None:
-        return None, []
+        failure = context.cross_check_failure
+        return None, [f"No cross-check: {failure}"] if failure else []
     second = prepared_result(context.secondary_result, context.audio_duration_seconds)
     if not speech_words(second) or not speech_words(result):
         note = "No cross-check: one of the two transcripts has no words to compare."

@@ -51,8 +51,14 @@ from audio_processor.core.models import (
 )
 from audio_processor.jobs.deadline import StageDeadline
 from audio_processor.jobs.pipeline import (
+    CROSS_CHECK_TIMED_OUT,
     assess_audio,
+    cross_check_deadline,
+    failed_cross_check,
     prepare_audio,
+    require_second_vendor,
+    run_cross_check,
+    second_vendor,
     summarize_job,
     transcribe,
     write_outputs,
@@ -65,7 +71,8 @@ if TYPE_CHECKING:
     from redis.asyncio import Redis
 
     from audio_processor.core.job_store import JobStore
-    from audio_processor.core.models import TranscriptionResult
+    from audio_processor.core.models import PreparedAudio
+    from audio_processor.jobs.pipeline import CrossCheckRun
     from audio_processor.services.callbacks import CallbackSender
 
 logger = get_logger(__name__)
@@ -198,11 +205,14 @@ class _Attempt:
             raise _SupersededError
         self._announce(status, percent)
 
-    async def _stage(self, function: Callable[[], _T]) -> _T:
+    async def _stage(
+        self, function: Callable[[], _T], deadline: StageDeadline | None = None
+    ) -> _T:
         """Run a blocking stage in a thread, within the time budget.
 
         Args:
             function (Callable[[], _T]): Stage to run, arguments bound.
+            deadline (StageDeadline | None): A tighter budget for this stage.
 
         Returns:
             _T: What the stage returned.
@@ -212,17 +222,59 @@ class _Attempt:
                 itself.
             TimeoutError: If the stage itself timed out within the budget.
         """
+        deadline = deadline or self.deadline
         try:
-            with anyio.fail_after(self.deadline.remaining()):
+            with anyio.fail_after(deadline.remaining()):
                 return await anyio.to_thread.run_sync(
                     function,
                     abandon_on_cancel=True,
                     limiter=self.limiter,
                 )
         except TimeoutError as exc:
-            if not self.deadline.expired:
+            if not deadline.expired:
                 raise
             raise JobTimeoutError from exc
+
+    async def _cross_check(
+        self,
+        audio: PreparedAudio,
+        request: ASRRequest,
+        primary: str | None,
+        raw_dir: Path,
+    ) -> CrossCheckRun:
+        """Ask the second vendor within what the job can spare.
+
+        A wait that runs out ends the cross-check, not the job. The thread is
+        left to save the response it may have paid for.
+
+        Args:
+            audio (PreparedAudio): The prepared file.
+            request (ASRRequest): What the job asked of the first vendor.
+            primary (str | None): The job's vendor.
+            raw_dir (Path): Where the job's vendor responses are saved.
+
+        Returns:
+            CrossCheckRun: The second transcript, or why there is none.
+        """
+        await self._move(JobStatus.TRANSCRIBING, 60, "Asking the second vendor")
+        try:
+            budget = cross_check_deadline(self.deadline)
+            return await self._stage(
+                partial(
+                    run_cross_check,
+                    audio,
+                    request,
+                    primary,
+                    raw_dir,
+                    deadline=budget,
+                    stop=self.stop,
+                ),
+                budget,
+            )
+        except JobTimeoutError:
+            return failed_cross_check(
+                second_vendor(primary), ErrorCode.ASR_TIMEOUT, CROSS_CHECK_TIMED_OUT
+            )
 
     async def _read_record(self) -> dict[str, object]:
         """Read the job's input and remember where its upload is.
@@ -243,6 +295,15 @@ class _Attempt:
         options = AudioJobInput.model_validate(await self._read_record())
         # A missing key or unknown vendor fails the job before any audio work.
         _ = create_provider(settings, options.provider)
+        artifacts = ArtifactStore(Path(settings.artifact_dir))
+        if options.cross_check:
+            await self._stage(
+                partial(
+                    require_second_vendor,
+                    options.provider,
+                    artifacts.raw_dir(self.job_id),
+                )
+            )
 
         prepared, source_sha256 = await self._stage(
             partial(
@@ -263,7 +324,6 @@ class _Attempt:
             summarize=options.enable_summarization,
             keyterms=options.keyterms,
         )
-        artifacts = ArtifactStore(Path(settings.artifact_dir))
         # Before the vendor's response is saved below it: the folders hold the
         # transcript, so they are made for their owner only.
         _ = artifacts.make_job_dir(self.job_id)
@@ -280,10 +340,13 @@ class _Attempt:
             )
         )
 
+        check: CrossCheckRun | None = None
+        if options.cross_check:
+            check = await self._cross_check(
+                prepared, request, options.provider, artifacts.raw_dir(self.job_id)
+            )
+
         await self._move(JobStatus.POSTPROCESSING, 80, "Writing transcript files")
-        # Seam for the opt-in second-vendor cross-check: a later package sets
-        # this from a second provider's transcript of the same prepared audio.
-        secondary: TranscriptionResult | None = None
         context = ArtifactContext(
             job_id=self.job_id,
             source_filename=options.original_filename,
@@ -297,18 +360,21 @@ class _Attempt:
             trace_id=options.trace_id,
             keyterms=options.keyterms,
             review_budget_seconds=settings.review_budget_minutes * 60,
-            secondary_result=secondary,
+            secondary_result=None if check is None else check.result,
+            cross_check_failure=None if check is None else check.facts.error,
         )
         names = await self._stage(
             partial(write_outputs, outcome.result, context, artifacts, self.job_id)
         )
 
-        result = summarize_job(outcome, quality, names)
+        result = summarize_job(outcome, quality, names, check)
         self.stage = JobStatus.COMPLETED.value
         await self._move(
             JobStatus.COMPLETED,
             100,
-            "Processing complete",
+            "Processing complete; the cross-check could not be done"
+            if check is not None and check.result is None
+            else "Processing complete",
             result=result.model_dump(mode="json"),
             completed_at=_now(),
         )

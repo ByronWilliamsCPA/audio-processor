@@ -764,3 +764,139 @@ async def test_a_retry_is_called_back_as_queued_and_then_starts_again(
         "assembling",
         "completed",
     ]
+
+
+def _asked(vendor: FakeVendor) -> list[str]:
+    return [request.vendor for request in vendor.requests]
+
+
+@pytest.fixture
+def second_key(vendor: FakeVendor, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Configure the second vendor of a cross-check."""
+    monkeypatch.setattr(settings, "elevenlabs_api_key", SecretStr(KEY))
+    monkeypatch.setattr(settings, "elevenlabs_base_url", vendor.url)
+
+
+@pytest.mark.usefixtures("second_key")
+async def test_a_cross_checked_job_run_again_pays_neither_vendor_twice(
+    job: Job,
+    converter: Converter,
+    vendor: FakeVendor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rendering, proceed = threading.Event(), threading.Event()
+    render = pipeline.render_artifacts
+
+    def held(*args: Any) -> dict[str, str]:
+        rendering.set()
+        assert proceed.wait(timeout=10)
+        return render(*args)
+
+    monkeypatch.setattr(pipeline, "render_artifacts", held)
+    await job.submit(cross_check=True)
+    first = asyncio.create_task(job.run(attempt=1))
+    await _wait_for(rendering)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    proceed.set()
+
+    await job.run(attempt=2)
+
+    facts = (await job.record())["result"]["cross_check"]
+    assert _asked(vendor) == ["deepgram", "elevenlabs"]
+    assert facts["transcribed"] is True
+    assert facts["reused_saved_response"] is True
+    assert facts["vendor_requests"] == 0
+
+
+@pytest.mark.usefixtures("second_key")
+async def test_a_second_call_with_no_saved_answer_is_not_sent_again(
+    job: Job, converter: Converter, vendor: FakeVendor
+) -> None:
+    await job.submit(cross_check=True)
+    raw = job.artifacts() / "raw"
+    raw.mkdir(parents=True)
+    # The mark a worker killed during the second call leaves.
+    (raw / "elevenlabs.call-started.json").write_text('{"fingerprint": "x"}')
+
+    await job.run(attempt=2)
+
+    record = await job.record()
+    assert record["status"] == "completed", record
+    assert record["result"]["cross_check"]["error_code"] == "OUTCOME_UNKNOWN"
+    assert str(raw) not in record["result"]["cross_check"]["error"]
+    assert _asked(vendor) == ["deepgram"]
+
+
+@pytest.mark.usefixtures("second_key")
+async def test_a_second_key_removed_after_paying_does_not_lose_the_job(
+    job: Job,
+    converter: Converter,
+    vendor: FakeVendor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The first vendor answered in an earlier run of this job.
+    await job.submit(cross_check=True)
+    raw = job.artifacts() / "raw"
+    raw.mkdir(parents=True)
+    monkeypatch.setattr(settings, "elevenlabs_api_key", None)
+    other = Job(job.store, job.temp)
+    await other.submit()
+    await other.run()
+    for saved in (other.artifacts() / "raw").iterdir():
+        (raw / saved.name).write_bytes(saved.read_bytes())
+
+    await job.run(attempt=2)
+
+    record = await job.record()
+    assert record["status"] == "completed", record
+    assert record["result"]["cross_check"]["error_code"] == "ASR_NOT_CONFIGURED"
+    assert _asked(vendor) == ["deepgram"]
+
+
+@pytest.mark.usefixtures("second_key")
+@pytest.mark.parametrize(
+    ("statuses", "body", "code", "requests"),
+    [
+        ([200, 429], None, None, 3),
+        ([200, 500], None, "ASR_ERROR", 2),
+        (
+            [200, 200],
+            b'{"language_code": "eng", "text": "", "words": []}',
+            "NO_SPEECH",
+            2,
+        ),
+        ([200, 200], b"not json", "TRANSCRIPT_PARSE_ERROR", 2),
+    ],
+)
+async def test_the_second_vendor_is_retried_only_when_it_cannot_have_billed(
+    job: Job,
+    converter: Converter,
+    vendor: FakeVendor,
+    statuses: list[int],
+    body: bytes | None,
+    code: str | None,
+    requests: int,
+) -> None:
+    await job.submit(cross_check=True)
+    vendor.statuses = list(statuses)
+    if body is not None:
+        # The first answer is the recording, the second this body.
+        answer = vendor.answer
+
+        def second_differs(handler: Any) -> None:
+            vendor.body = body if vendor.requests else None
+            answer(handler)
+
+        vendor.answer = second_differs
+
+    await job.run()
+
+    record = await job.record()
+    assert record["status"] == "completed", record
+    facts = record["result"]["cross_check"]
+    assert facts["error_code"] == code
+    assert facts["transcribed"] is (code is None)
+    assert len(vendor.requests) == requests
+    assert (job.artifacts() / "transcript.txt").read_text()

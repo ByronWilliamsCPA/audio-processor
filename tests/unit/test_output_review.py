@@ -6,8 +6,10 @@ import json
 from typing import Any
 
 import pytest
+import structlog.testing
 
 from audio_processor.core.models import UtteranceKind
+from audio_processor.services import review
 from audio_processor.services.transcript_formatter import render_artifacts
 
 from .output_factories import make_context, make_result, make_utterance, meeting
@@ -144,14 +146,8 @@ def test_the_cross_check_changes_the_review_but_never_the_transcript():
         meeting(), make_context(secondary_result=second_vendor())
     )
 
-    for name in (
-        "transcript.txt",
-        "transcript_simple.txt",
-        "transcript.srt",
-        "transcript.vtt",
-        "docling_dom.json",
-        "TranscriptMetadata.json",
-    ):
+    assert set(alone) == set(checked)
+    for name in set(alone) - {"review.json"}:
         assert alone[name] == checked[name], name
     assert alone["review.json"] != checked["review.json"]
     summary = json.loads(checked["review.json"])["cross_check"]
@@ -243,3 +239,39 @@ def test_a_lone_stutter_of_one_vendor_is_not_listed():
 
     assert report["windows"] == []
     assert report["cross_check"]["agreed_positions"] < 5
+
+
+def test_a_missing_second_transcript_is_said_in_the_list_and_nowhere_else():
+    alone = render_artifacts(meeting(), make_context())
+    failed = render_artifacts(
+        meeting(), make_context(cross_check_failure="The second vendor refused.")
+    )
+
+    for name in set(alone) - {"review.json"}:
+        assert alone[name] == failed[name], name
+    report = json.loads(failed["review.json"])
+    assert report["method"] == "low_confidence"
+    assert report["cross_check"] is None
+    assert "No cross-check: The second vendor refused." in report["notes"]
+
+
+def test_a_comparison_that_breaks_costs_the_findings_and_not_the_transcript(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    def broken(*transcripts: object) -> None:
+        msg = "what was said at the meeting"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(review, "compare_transcripts", broken)
+
+    with structlog.testing.capture_logs() as events:
+        artifacts = render_artifacts(
+            meeting(), make_context(secondary_result=second_vendor())
+        )
+
+    report = json.loads(artifacts["review.json"])
+    assert report["cross_check"] is None
+    assert any("could not be compared" in note for note in report["notes"])
+    assert artifacts["transcript.txt"]
+    assert [event["event"] for event in events] == ["cross_check_comparison_failed"]
+    assert "what was said" not in f"{events} {report}"

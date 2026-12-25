@@ -48,6 +48,7 @@ class FakeVendor:
         body: Overrides the recorded response body.
         received: Set once a request has arrived.
         release: While cleared, requests are read but not answered.
+        held: Vendors ``release`` holds back; empty means both.
     """
 
     def __init__(self, host: str = "127.0.0.1", port: int = 0) -> None:
@@ -58,6 +59,7 @@ class FakeVendor:
         self.received = threading.Event()
         self.release = threading.Event()
         self.release.set()
+        self.held: set[str] = set()
         vendor = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -95,7 +97,8 @@ class FakeVendor:
             )
         )
         self.received.set()
-        _ = self.release.wait(timeout=60)
+        if not self.held or name in self.held:
+            _ = self.release.wait(timeout=60)
         status = self.statuses.pop(0) if self.statuses else 200
         headers: dict[str, str] = {}
         if status != 200:

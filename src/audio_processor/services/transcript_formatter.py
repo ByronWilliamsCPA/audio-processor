@@ -39,12 +39,16 @@ from audio_processor.services.turns import (
     speaker_labels,
     utterance_pieces,
 )
+from audio_processor.utils.logging import get_logger
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from audio_processor.core.models import ArtifactContext, TranscriptionResult
+    from audio_processor.services.review import ReviewReport
     from audio_processor.services.turns import Piece, SpeakerLabels, Turn
+
+logger = get_logger(__name__)
 
 DRAFT_NOTICE: Final = (
     "Machine-generated draft transcript. Not reviewed by a person. "
@@ -489,6 +493,33 @@ def _printable(name: str) -> str:
     return "".join(c for c in name if unicodedata.category(c) not in {"Cc", "Cs"})
 
 
+def _with_cross_check(
+    prepared: TranscriptionResult, context: ArtifactContext, alone: ReviewReport
+) -> ReviewReport:
+    """Add the second vendor's findings to the review list.
+
+    Both vendors are paid by now, so a comparison that fails costs the job its
+    findings, not its transcript.
+
+    Args:
+        prepared (TranscriptionResult): The prepared transcript.
+        context (ArtifactContext): Job facts and any second transcript.
+        alone (ReviewReport): The list without a second transcript.
+
+    Returns:
+        ReviewReport: The content of review.json.
+    """
+    if context.secondary_result is None and context.cross_check_failure is None:
+        return alone
+    try:
+        return build_review(prepared, context)
+    except Exception as exc:  # noqa: BLE001 - the transcript must still be written
+        # Only the type: the message of an unexpected error can quote speech.
+        logger.warning("cross_check_comparison_failed", error=type(exc).__name__)
+        note = "No cross-check: the two transcripts could not be compared."
+        return alone.model_copy(update={"notes": (*alone.notes, note)})
+
+
 def render_artifacts(
     result: TranscriptionResult, context: ArtifactContext
 ) -> dict[str, str]:
@@ -519,7 +550,15 @@ def render_artifacts(
     _require_speech(prepared)
     labels = speaker_labels(prepared)
     turns = merge_turns(prepared.utterances)
-    review = build_review(prepared, context)
+    # ADR-012: a cross-check adds to review.json and nothing else, so the page
+    # is rendered from the list as it is without one.
+    alone = build_review(
+        prepared,
+        context.model_copy(
+            update={"secondary_result": None, "cross_check_failure": None}
+        ),
+    )
+    review = _with_cross_check(prepared, context, alone)
     document = build_document(turns, labels, context, prepared.summary)
     metadata = build_transcript_metadata(prepared, context, document)
     cues = build_cues(turns, labels, context.audio_duration_seconds)
@@ -533,7 +572,7 @@ def render_artifacts(
         "transcript_simple.txt": _plain_text(turns, labels, timestamps=False),
         "transcript.srt": _srt(cues),
         "transcript.vtt": _vtt(cues, provenance),
-        "transcript.html": render_html(prepared, context, turns, labels, review),
+        "transcript.html": render_html(prepared, context, turns, labels, alone),
         "docling_dom.json": json.dumps(
             document.export_to_dict(), indent=2, ensure_ascii=False
         )

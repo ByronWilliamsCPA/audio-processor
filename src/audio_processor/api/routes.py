@@ -452,6 +452,15 @@ async def process_audio(
             )
         ),
     ] = None,
+    cross_check: Annotated[
+        bool,
+        Form(
+            description=(
+                "Also send the audio to the second vendor, at a second fee, and "
+                "list in review.json where the two transcripts differ"
+            )
+        ),
+    ] = False,
 ) -> ProcessAudioResponse:
     """Submit an audio file for transcription processing.
 
@@ -469,6 +478,7 @@ async def process_audio(
         provider (Annotated[str | None, Form(description='Speech-to-text vendor, deepgram or elevenlabs')]): Vendor to use.
         keyterms (Annotated[list[str] | None, Form(description='Names and terms to expect; repeat or separate by commas')]): Terms the vendor should expect.
         callback_url (Annotated[str | None, Form(description='Where to POST each status change. The host must be one the operator allows.')]): Receives a POST at each state change.
+        cross_check (Annotated[bool, Form(description='Also send the audio to the second vendor, at a second fee, and list in review.json where the two transcripts differ')]): Whether to ask the second vendor too.
 
     Returns:
         ProcessAudioResponse: ProcessAudioResponse with job_id and status URL.
@@ -504,6 +514,7 @@ async def process_audio(
         enable_diarization=enable_diarization,
         enable_summarization=enable_summarization,
         keyterm_count=len(terms),
+        cross_check=cross_check,
     )
 
     temp_dir = Path(settings.audio_temp_dir)
@@ -545,6 +556,7 @@ async def process_audio(
             keyterms=terms,
             document_id=document,
             trace_id=trace,
+            cross_check=cross_check,
         )
 
         # Persist the job record to the shared store (single source of truth
@@ -798,6 +810,7 @@ async def get_job_results(
         quality=result.quality,
         artifacts=artifacts,
         result=result,
+        cross_check=result.cross_check,
     )
 
 

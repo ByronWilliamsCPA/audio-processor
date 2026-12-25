@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from audio_processor.core.models import (  # noqa: TC001 - needed by Pydantic
     AudioQualityMetrics,
+    JobCrossCheck,
     JobResult,
     JobStatus,
     JobTranscription,
@@ -53,6 +54,8 @@ class JobResultsResponse(BaseModel):
         quality (AudioQualityMetrics): Measurements of the audio.
         artifacts (dict[str, str]): Download URL of each output file.
         result (JobResult): The stored result of the job.
+        cross_check (JobCrossCheck | None): What happened with the second
+            vendor; None unless the job asked for a cross-check.
     """
 
     job_id: str
@@ -64,3 +67,4 @@ class JobResultsResponse(BaseModel):
     quality: AudioQualityMetrics
     artifacts: dict[str, str]
     result: JobResult
+    cross_check: JobCrossCheck | None = None
