@@ -41,6 +41,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Quality assessment no longer needs gigabytes of memory for long recordings
 - Converted audio is deleted when a later step fails
 - `/results` returns the quality report instead of null
+- A recording with only a fraction of a second of sound is reported as mostly silent instead of being rated
+  excellent
 
 ### Removed
 
