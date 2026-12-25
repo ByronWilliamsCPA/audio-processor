@@ -75,7 +75,7 @@ when" is true on `main`.
 | [WP0](#wp0-green-main) | The checks needed to merge into `main` pass | Done (PR 93) |
 | [WP1](#wp1-plan-and-decisions) | This plan, the review and ADR-005 to ADR-011 | Done |
 | [WP2](#wp2-vendor-neutral-speech-to-text-layer) | Working calls to Deepgram and ElevenLabs | Not finished |
-| [WP3](#wp3-audio-preparation) | One correct audio file, low memory use | Not finished |
+| [WP3](#wp3-audio-preparation) | One correct audio file, low memory use | Done except one point: a four hour file peaks at 160 MB, not under 150 (PR 94) |
 | [WP4](#wp4-transcript-outputs) | Readable and usable transcript files | Not finished |
 | [WP5](#wp5-job-reliability-and-storage) | Jobs that finish, fail clearly and are billed once | Not finished |
 | [WP6](#wp6-deployable-image-compose-and-end-to-end-test) | An image and stack that start, and a test that proves it | Not finished |
