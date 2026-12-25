@@ -14,7 +14,7 @@ import tempfile
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, cast
 
 import anyio
 import anyio.to_thread
@@ -41,7 +41,10 @@ from audio_processor.core.models import (
     JobStatusResponse,
     ProcessAudioResponse,
 )
-from audio_processor.services.audio_converter import AudioConverter
+from audio_processor.services.audio_converter import (
+    SUPPORTED_SUFFIXES,
+    AudioConverter,
+)
 from audio_processor.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -151,6 +154,25 @@ async def _maybe_enqueue(
 
 # Upload streaming chunk size (1 MiB).
 UPLOAD_CHUNK_SIZE = 1024 * 1024
+
+# Bounds the number of uploads being probed at once (ADR-003).
+API_PROBE_LIMITER = anyio.CapacityLimiter(8)
+
+
+def _upload_suffix(filename: str) -> str:
+    """Choose the extension of the stored copy of an upload.
+
+    The client's extension is kept only when it names an accepted media type,
+    so a name such as ``list.m3u8`` cannot steer how the file is read.
+
+    Args:
+        filename (str): Name the client gave the upload.
+
+    Returns:
+        str: The lower-case extension, or ``.upload``.
+    """
+    suffix = Path(filename).suffix.lower()
+    return suffix if suffix in SUPPORTED_SUFFIXES else ".upload"
 
 
 async def _stream_upload_to_temp(
@@ -280,9 +302,9 @@ async def process_audio(
         temp_dir = Path(settings.audio_temp_dir)
         await anyio.Path(temp_dir).mkdir(parents=True, exist_ok=True)
 
-        # Create temp file with original extension using mkstemp to avoid
-        # blocking the event loop (sync NamedTemporaryFile is not async-safe).
-        suffix = Path(file.filename).suffix or ".wav"
+        # Create temp file using mkstemp to avoid blocking the event loop
+        # (sync NamedTemporaryFile is not async-safe).
+        suffix = _upload_suffix(file.filename)
         fd, temp_name = await anyio.to_thread.run_sync(
             lambda: tempfile.mkstemp(suffix=suffix, dir=temp_dir)
         )
@@ -298,7 +320,16 @@ async def process_audio(
         # Validate audio file
         converter = AudioConverter()
         try:
-            audio_info = converter.validate_file(temp_path)
+            # #CRITICAL: Concurrency: probing runs ffprobe and, for a file with
+            # no stated duration, reads through it. Keep that off the loop.
+            # #VERIFY: each subprocess has its own timeout, so an abandoned
+            # thread still ends.
+            audio_info = await anyio.to_thread.run_sync(
+                converter.validate_file,
+                temp_path,
+                abandon_on_cancel=True,
+                limiter=API_PROBE_LIMITER,
+            )
         except ValidationError as e:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -509,6 +540,9 @@ async def get_job_results(
         "transcript_vtt": f"{artifact_base}/transcript.vtt",
     }
 
+    # The quality report sits inside the worker's result.
+    job_result = cast("dict[str, object]", result) if isinstance(result, dict) else {}
+
     # Extract transcription metadata from result
     transcription_meta = {}
     if isinstance(result, dict):
@@ -527,7 +561,7 @@ async def get_job_results(
             "completed_at": job.get("completed_at"),
         },
         "transcription": transcription_meta,
-        "quality": job.get("quality"),
+        "quality": job_result.get("quality"),
         "artifacts": artifacts,
         "result": result,
     }

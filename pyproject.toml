@@ -127,17 +127,6 @@ dev = [
     "python-dotenv>=1.0.0",  # For loading .env files
 ]
 
-# Machine Learning dependencies
-ml = [
-    "torch>=2.9.0",
-    "torchvision>=0.24.0",
-    "numpy>=1.24.0",
-    "scikit-learn>=1.3.0",
-    "tensorboard>=2.14.0",
-]
-
-
-
 # Monitoring and observability
 monitoring = [
     "sentry-sdk[fastapi]>=2.0.0",  # Error tracking and performance monitoring
@@ -161,31 +150,17 @@ audio = [
     "python-multipart>=0.0.6",  # File upload support
 
     # Audio signal processing
-    "librosa>=0.10.0",
-    "pydub>=0.25.1",
-    "ffmpeg-python>=0.2.0",
+    "numpy>=1.26.0",
     "soundfile>=0.12.1",
-    "scipy>=1.11.0",
-
-    # Voice Activity Detection (VAD)
-    "silero-vad>=5.1",
 
     # Speech-to-text (Deepgram Nova-2)
     "deepgram-sdk>=3.0.0",
 
-    # Job queue for async processing
-    "rq>=1.16.0",
-    "redis[hiredis]>=5.0.0",  # Redis client (shared with jobs extra)
+    # Shared job state (the worker itself is in the jobs extra)
+    "redis[hiredis]>=5.0.0",
 
     # Output format for RAG pipeline integration
     "docling-core>=2.3.0",
-]
-
-
-
-# Caching infrastructure
-caching = [
-    "redis[hiredis]>=5.0.0",  # Redis client with C parser for performance
 ]
 
 

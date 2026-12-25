@@ -103,32 +103,6 @@ class Settings(BaseSettings):
         default=1,
         description="Target number of channels (1=mono, 2=stereo)",
     )
-    audio_target_rms_db: float = Field(
-        default=-20.0,
-        description="Target RMS level for normalization (dBFS)",
-    )
-
-    # ==========================================================================
-    # VAD (Voice Activity Detection) Configuration
-    # ==========================================================================
-    vad_enabled: bool = Field(
-        default=True,
-        description="Enable Voice Activity Detection for silence removal",
-    )
-    vad_threshold: float = Field(
-        default=0.5,
-        ge=0.0,
-        le=1.0,
-        description="VAD threshold (0.0-1.0, higher = stricter)",
-    )
-    vad_min_silence_duration_ms: int = Field(
-        default=500,
-        description="Minimum silence duration to remove (milliseconds)",
-    )
-    vad_min_speech_duration_ms: int = Field(
-        default=250,
-        description="Minimum speech duration to keep (milliseconds)",
-    )
 
     # ==========================================================================
     # Quality Assessment Configuration
