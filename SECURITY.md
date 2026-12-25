@@ -51,60 +51,66 @@ longer.
 
 ## Security Surface
 
-Audio Processor handles untrusted audio files and integrates with external
-APIs. The key risk areas are:
+Audio Processor reads untrusted media files and sends their audio to an outside
+speech-to-text vendor. The key risk areas are:
 
-### Path Traversal in File I/O
+### Untrusted Media Files
 
-Audio files are accepted as user-supplied paths and passed to libraries
-(librosa, pydub, ffmpeg-python, soundfile). Any path that is not validated
-against an allow-list of directories before use can be exploited to read
-or overwrite arbitrary files on the host.
+An upload is attacker-controlled. `ffprobe` and FFmpeg read it, and the audio
+that FFmpeg prepares from it is read with `soundfile` and `numpy`.
 
-**Controls applied**: all input paths are resolved to absolute paths and
-checked against a configured upload directory before any I/O operation.
-Temporary intermediate files are written only inside a controlled temp
-directory and cleaned up on success or failure.
+**Controls applied**: the HTTP service stores an upload under a name made from
+the job id, and keeps the client's extension only when it names an accepted media
+type. FFmpeg and `ffprobe` may open local files only, in a fixed list of
+containers, so a playlist that names other files is refused. Both are started
+from an argument list, never through a shell. Uploads over the size or length
+limit are refused. Temporary files are removed when a job ends, and the worker
+removes leftovers. The command line reads whatever path its user names.
 
-### Dependency CVEs in Audio Processing Libraries
+### Dependency CVEs
 
-The pipeline depends on librosa, pydub, ffmpeg-python, soundfile, and
-silero-vad. These libraries have historically carried CVEs related to
-malformed codec handling and native library bindings (especially FFmpeg).
+The service depends on FFmpeg, libsndfile (through `soundfile`), `numpy`,
+`docling-core` and FastAPI among others. Libraries that decode media have carried
+CVEs for malformed input, FFmpeg above all.
 
-**Controls applied**: `pip-audit` runs in CI on every push; known unfixed
-CVEs are tracked in `docs/known-vulnerabilities.md`. FFmpeg is pinned to a
-supported release. The `urllib3>=2.6.0` pin in `pyproject.toml` addresses
-CVE-2025-66418 and CVE-2025-66471. Dependency updates are automated via
-Renovate.
+**Controls applied**: `pip-audit` runs in CI; known unfixed CVEs are tracked in
+`docs/known-vulnerabilities.md`. FFmpeg comes from the operating system, and no
+version of it is pinned: the container image installs the Debian package and
+upgrades packages when it is built. The `urllib3>=2.6.0` pin in `pyproject.toml`
+addresses CVE-2025-66418 and CVE-2025-66471. Dependency updates are automated
+with Renovate.
 
-### Pipeline Injection
+### Text from Outside
 
-Audio metadata (ID3 tags, EXIF-style fields) returned from format detection
-libraries can contain attacker-controlled strings that are later interpolated
-into log messages, FFmpeg command arguments, or downstream API payloads.
+Media metadata, file names and vendor responses can hold attacker-controlled
+strings.
 
-**Controls applied**: metadata is extracted as typed fields, never
-interpolated directly into shell commands (use `ffmpeg-python` Python API,
-not `subprocess` with string concatenation), and sanitized before inclusion
-in structured log output.
+**Controls applied**: only typed fields are taken from the `ffprobe` report, the
+HTML transcript is rendered with autoescaping, and known secrets and
+credential-shaped values are redacted from log lines.
+
+### API Access and Callbacks
+
+Authentication (`AUTH_REQUIRED`) and the upload rate limit
+(`RATE_LIMIT_ENABLED`) are **off by default**; the production compose file turns
+authentication on. The API serves plain HTTP, so put a TLS proxy in front of it.
+A `callback_url` makes the service send requests, so callbacks are off until the
+operator lists the hosts they may go to.
 
 ### External API Key Exposure
 
-The Deepgram API key is loaded from environment variables. Hardcoding keys
-in source, committing `.env` files, or logging request headers could expose
-credentials.
+Vendor keys, the service's own API keys and the callback secret are credentials.
 
-**Controls applied**: API keys are loaded exclusively from environment
-variables via Pydantic Settings; `.env` is listed in `.gitignore`; secret
-scanning runs via `detect-secrets` and TruffleHog pre-commit hooks.
+**Controls applied**: they are read from environment variables or a `.env` file
+through Pydantic Settings; `.env` is listed in `.gitignore`; secret scanning
+runs as `detect-secrets` and TruffleHog pre-commit hooks.
 
 ## Security Practices
 
 - Static analysis: Bandit, Ruff security rules (`S` category) (CodeQL removed 2026-09: GitHub now bills Advanced Security / Code Security; see CHANGELOG)
 - Dependency scanning: `pip-audit` in CI
 - Container scanning: Trivy on Docker images in CI
-- SBOM generation for tagged releases (CycloneDX format)
+- SBOM generation (CycloneDX format) when dependencies change, and weekly
 - Secret scanning: `detect-secrets` and TruffleHog as pre-commit hooks
 - Least-privilege workflow tokens in GitHub Actions
 - SHA-pinned third-party actions
@@ -124,4 +130,4 @@ This project follows coordinated disclosure. Public details are published in
 the advisory once a fix or mitigation is available. Reporters who want credit
 should say so in the report; otherwise credit is anonymous.
 
-Last updated: 2026-10-31
+Last updated: 2026-12-25
