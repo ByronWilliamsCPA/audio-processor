@@ -223,7 +223,9 @@ class TestProcessAudioRoute:
         assert options["keyterms"] == ["Hortense"]
         assert options["callback_url"] == "https://example.org/done"
         assert _uploads() == [f"{job_id}.input.wav"]
-        stored = Path(options["file_path"])
+        # The record names the file only; both processes know the directory.
+        assert options["file_path"] == f"{job_id}.input.wav"
+        stored = Path(settings.audio_temp_dir) / options["file_path"]
         assert stored.read_bytes().startswith(b"RIFF")
         assert stored.stat().st_mode & 0o777 == 0o600
 

@@ -417,7 +417,9 @@ async def process_audio(
         )
 
         job_input = AudioJobInput(
-            file_path=str(temp_path),
+            # The name only: a record holds no server path, and the worker
+            # knows the shared directory.
+            file_path=temp_path.name,
             original_filename=file.filename,
             file_size_bytes=file_size_bytes,
             content_type=file.content_type or "application/octet-stream",

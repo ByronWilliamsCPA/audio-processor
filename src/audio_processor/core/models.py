@@ -377,7 +377,7 @@ class AudioJobInput(BaseModel):
 
     Attributes:
         model_config: Pydantic model configuration.
-        file_path (str): Path to the input audio file.
+        file_path (str): Name of the upload in the shared temp directory.
         original_filename (str): Original name of uploaded file.
         file_size_bytes (int): Size of the file in bytes.
         content_type (str): MIME type of the file.

@@ -146,6 +146,9 @@ async def test_upload_to_every_artifact(
     record = await job_env.record(job_id)
     assert len(json.dumps(record)) < 10_000
     assert record["result"]["artifacts"]
+    # Neither where the upload was nor where the transcript is.
+    assert str(job_env.temp) not in json.dumps(record)
+    assert str(job_env.artifacts) not in json.dumps(record)
     assert list(job_env.temp.iterdir()) == []
 
     # The queue speaks JSON, and one job id cannot be queued twice.

@@ -209,7 +209,7 @@ class _Attempt:
         prepared, source_sha256 = await self._stage(
             partial(
                 prepare_audio,
-                Path(options.file_path),
+                self.temp_dir / options.file_path,
                 self.temp_dir,
                 self.job_id,
                 deadline=self.deadline,
