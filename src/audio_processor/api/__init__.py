@@ -66,7 +66,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         yield
     finally:
         if arq_pool is not None:
-            await arq_pool.close()
+            await arq_pool.aclose()
             logger.info("redis_job_store_closed")
 
 
