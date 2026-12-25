@@ -72,10 +72,11 @@ RUN apt-get update \
     libgl1-mesa-dri libglx-mesa0 mesa-libgallium libllvm19 libz3-4 \
     && find / -xdev -perm /6000 -type f -exec chmod a-s {} + \
     && rm -rf /var/lib/apt/lists/* \
-    && ! ldd /usr/bin/ffmpeg /usr/bin/ffprobe | grep "not found" \
+    && ldd /usr/bin/ffmpeg /usr/bin/ffprobe > /tmp/check.ldd \
+    && ! grep "not found" /tmp/check.ldd \
     && ffmpeg -v error -f lavfi -i sine=duration=1 -c:a flac -f flac /tmp/check.flac \
     && ffprobe -v error /tmp/check.flac \
-    && rm /tmp/check.flac
+    && rm /tmp/check.ldd /tmp/check.flac
 
 # Non-root user. It owns only the two data directories; the code and the
 # virtual environment stay read-only to it.
