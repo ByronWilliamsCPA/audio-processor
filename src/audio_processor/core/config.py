@@ -30,6 +30,11 @@ class Settings(BaseSettings):
         env_prefix="",  # No prefix - use exact env var names
         case_sensitive=False,
         extra="ignore",
+        # #CRITICAL: security: a failed check names no input. The input is every
+        # setting read, API keys included, and an uncaught error at startup
+        # prints it before logging and its redaction are set up.
+        # #VERIFY: tests/unit/test_config_errors.py.
+        hide_input_in_errors=True,
     )
 
     # ==========================================================================
