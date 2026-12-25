@@ -235,6 +235,27 @@ def test_an_edited_run_record_cannot_steer_where_files_go(
     assert _vendors(vendor) == ["deepgram"]
 
 
+@pytest.mark.parametrize("target_exists", [True, False])
+def test_a_raw_folder_that_is_a_link_is_refused_before_anything_is_paid(
+    speech: Path, out: Path, tmp_path: Path, vendor: FakeVendor, target_exists: bool
+) -> None:
+    # The vendor's answers hold the transcript and would be written wherever
+    # the link points.
+    elsewhere = tmp_path / "elsewhere"
+    if target_exists:
+        elsewhere.mkdir()
+    out.mkdir()
+    (out / "raw").symlink_to(elsewhere, target_is_directory=True)
+
+    result = _process(speech, out)
+
+    assert result.exit_code == 1, result.output
+    assert "raw in the output directory is a link" in result.stderr
+    assert elsewhere.exists() is target_exists
+    assert not target_exists or list(elsewhere.iterdir()) == []
+    assert vendor.requests == []
+
+
 @pytest.mark.parametrize(
     ("options", "differs"),
     [

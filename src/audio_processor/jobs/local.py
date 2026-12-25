@@ -284,6 +284,14 @@ def process_file(source: Path, output_dir: Path, options: LocalOptions) -> JobRe
         msg = "The output directory is a file"
         raise ValidationError(msg, field="output_dir")
     raw_dir = output_dir / "raw"
+    # #CRITICAL: security: the folder may come from someone else, and a link
+    # here would put the vendor's answers, which hold the transcript, wherever
+    # it points. The output files and the files in raw/ are written by rename,
+    # which replaces a link instead of following it.
+    # #VERIFY: tests/integration/test_cli_process.py plants a link.
+    if raw_dir.is_symlink():
+        msg = "raw in the output directory is a link; use another output directory"
+        raise ValidationError(msg, field="output_dir")
     saved = _read_run(raw_dir)
     if saved is None:
         _require_unused(output_dir, raw_dir)
