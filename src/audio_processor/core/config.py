@@ -176,14 +176,24 @@ class Settings(BaseSettings):
     # ==========================================================================
     job_max_retries: int = Field(
         default=3,
-        ge=0,
+        ge=1,
         le=10,
-        description="Maximum retry attempts for failed jobs",
+        description=(
+            "Most times one job is run: redelivery after a stopped worker, and "
+            "retries after vendor errors that cannot have been billed. Input and "
+            "time-limit failures are never retried."
+        ),
     )
     job_timeout_seconds: int = Field(
         default=1800,
         gt=0,
         description="Processing time budget of one job, in seconds",
+    )
+    worker_max_jobs: int = Field(
+        default=2,
+        ge=1,
+        le=32,
+        description="Jobs one worker process runs at the same time",
     )
     job_result_ttl_seconds: int = Field(
         default=86400,

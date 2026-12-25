@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from decimal import Decimal  # noqa: TC003 - Required at runtime for Pydantic
 from enum import StrEnum
 from pathlib import Path  # noqa: TC003 - Required at runtime for Pydantic
+from typing import Final
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -34,6 +35,15 @@ class JobStatus(StrEnum):
     POSTPROCESSING = "postprocessing"
     COMPLETED = "completed"
     FAILED = "failed"
+
+
+# A job that reaches one of these never changes again.
+TERMINAL_STATUSES: Final[frozenset[str]] = frozenset(
+    {JobStatus.COMPLETED.value, JobStatus.FAILED.value}
+)
+NON_TERMINAL_STATUSES: Final[frozenset[str]] = frozenset(
+    status.value for status in JobStatus if status.value not in TERMINAL_STATUSES
+)
 
 
 class AudioFormat(StrEnum):
@@ -485,6 +495,9 @@ class JobStatusResponse(BaseModel):
         progress (AudioJobProgress | None): Progress information (if processing).
         result_url (str | None): URL to fetch results (if completed).
         error (str | None): Error message (if failed).
+        error_code (str | None): Machine-readable failure code (if failed).
+        attempt (int | None): How many times the job has been run.
+        max_attempts (int | None): Most times it will be run.
         created_at (datetime): Job creation time.
         completed_at (datetime | None): Job completion time (if done).
     """
@@ -494,5 +507,64 @@ class JobStatusResponse(BaseModel):
     progress: AudioJobProgress | None = None
     result_url: str | None = None
     error: str | None = None
+    error_code: str | None = None
+    attempt: int | None = None
+    max_attempts: int | None = None
     created_at: datetime
     completed_at: datetime | None = None
+
+
+class JobTranscription(BaseModel):
+    """What a finished job reports about its transcript.
+
+    The transcript itself is in the job's output files, not in this summary.
+
+    Attributes:
+        model_config: Pydantic model configuration.
+        provider (str): Speech-to-text vendor used.
+        model (str): Vendor model used.
+        language (str): Language code.
+        word_count (int): Words transcribed.
+        speaker_count (int): Speakers told apart (0 without diarization).
+        duration_seconds (float): Length of the recording.
+        duration_ms (int): The same length in milliseconds.
+        confidence_mean (float | None): Average word confidence, if reported.
+        cost_usd (Decimal | None): Cost of the vendor call, reported by the
+            vendor or estimated from its price list.
+        processing_time_seconds (float | None): Time the vendor took.
+        vendor_requests (int): Requests this run sent to the vendor.
+        reused_saved_response (bool): True when a saved vendor response was
+            used, so nothing was sent.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    provider: str
+    model: str
+    language: str
+    word_count: int
+    speaker_count: int
+    duration_seconds: float
+    duration_ms: int
+    confidence_mean: float | None = None
+    cost_usd: Decimal | None = None
+    processing_time_seconds: float | None = None
+    vendor_requests: int
+    reused_saved_response: bool
+
+
+class JobResult(BaseModel):
+    """Summary of a completed job, stored in the job record.
+
+    Attributes:
+        model_config: Pydantic model configuration.
+        transcription (JobTranscription): Facts about the transcript.
+        quality (AudioQualityMetrics): Measurements of the audio.
+        artifacts (tuple[str, ...]): Names of the output files written.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    transcription: JobTranscription
+    quality: AudioQualityMetrics
+    artifacts: tuple[str, ...]

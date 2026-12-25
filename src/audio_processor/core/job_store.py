@@ -18,7 +18,8 @@ from __future__ import annotations
 import abc
 import copy
 import json
-from typing import TYPE_CHECKING, cast
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Final, cast
 
 from audio_processor.core.config import settings
 from audio_processor.core.exceptions import ConfigurationError, DatabaseError
@@ -49,6 +50,11 @@ def job_key(job_id: str) -> str:
         str: The namespaced key used to store the job record.
     """
     return f"{JOB_KEY_PREFIX}{job_id}"
+
+
+def _now() -> str:
+    """Return the current time as an ISO-8601 string in UTC."""
+    return datetime.now(UTC).isoformat()
 
 
 def _merge_fields(record: JobRecord, fields: dict[str, object]) -> JobRecord:
@@ -105,6 +111,34 @@ class JobStore(abc.ABC):
             JobRecord: The updated job record.
         """
 
+    @abc.abstractmethod
+    async def transition(
+        self,
+        job_id: str,
+        *,
+        from_statuses: frozenset[str],
+        to_status: str,
+        **fields: object,
+    ) -> bool:
+        """Change a job only if it is still in one of the given states.
+
+        The check and the write are one atomic step, so of two writers that
+        race (a worker finishing a job and the API declaring it lost) exactly
+        one wins, and a finished job never changes again. ``updated_at`` is set.
+
+        Args:
+            job_id (str): Unique job identifier.
+            from_statuses (frozenset[str]): States the job may be changed from.
+            to_status (str): New state. It may equal the current one, to record
+                progress.
+            **fields (object): Other fields to write; ``None`` values are
+                skipped.
+
+        Returns:
+            bool: False, and nothing is written, if the job does not exist or is
+                in another state.
+        """
+
 
 class InMemoryJobStore(JobStore):
     """Process-local job store backed by a dict.
@@ -139,8 +173,24 @@ class InMemoryJobStore(JobStore):
         # Deep-copy incoming values before merging so a caller mutating a
         # passed-in nested object later cannot reach stored state, and deep-copy
         # the result so the returned record is likewise isolated.
-        _merge_fields(record, copy.deepcopy(fields))
+        _merge_fields(record, copy.deepcopy({"updated_at": _now(), **fields}))
         return copy.deepcopy(record)
+
+    async def transition(
+        self,
+        job_id: str,
+        *,
+        from_statuses: frozenset[str],
+        to_status: str,
+        **fields: object,
+    ) -> bool:
+        """See :meth:`JobStore.transition`."""
+        record = self._jobs.get(job_id)
+        if record is None or record.get("status") not in from_statuses:
+            return False
+        changes = {"updated_at": _now(), **fields, "status": to_status}
+        _merge_fields(record, copy.deepcopy(changes))
+        return True
 
     # -- Synchronous mapping helpers (test ergonomics / direct injection) -----
 
@@ -159,6 +209,26 @@ class InMemoryJobStore(JobStore):
     def clear(self) -> None:
         """Remove all records."""
         self._jobs.clear()
+
+
+# Compare the stored status and write in one step inside Redis. Field values
+# are the JSON text the store writes, so the statuses are compared encoded.
+# ARGV: ttl, number of allowed statuses, the statuses, then field/value pairs.
+_TRANSITION_SCRIPT: Final = """
+local current = redis.call('HGET', KEYS[1], 'status')
+if not current then
+    return 0
+end
+local allowed = tonumber(ARGV[2])
+for i = 3, allowed + 2 do
+    if current == ARGV[i] then
+        redis.call('HSET', KEYS[1], unpack(ARGV, allowed + 3))
+        redis.call('EXPIRE', KEYS[1], ARGV[1])
+        return 1
+    end
+end
+return 0
+"""
 
 
 class RedisJobStore(JobStore):
@@ -288,8 +358,9 @@ class RedisJobStore(JobStore):
         writers touching different fields do not overwrite each other.
         """
         key = job_key(job_id)
+        changes = {name: value for name, value in fields.items() if value is not None}
         mapping = self._encode_fields(
-            {name: value for name, value in fields.items() if value is not None}
+            {"updated_at": _now(), **changes} if changes else {}
         )
         if mapping:
             pipe = self._redis.pipeline(transaction=True)
@@ -297,3 +368,36 @@ class RedisJobStore(JobStore):
             pipe.expire(key, self._ttl)
             await pipe.execute()
         return await self.get(job_id) or {}
+
+    async def transition(
+        self,
+        job_id: str,
+        *,
+        from_statuses: frozenset[str],
+        to_status: str,
+        **fields: object,
+    ) -> bool:
+        """See :meth:`JobStore.transition`."""
+        changes = {"updated_at": _now(), **fields, "status": to_status}
+        mapping = self._encode_fields(
+            {name: value for name, value in changes.items() if value is not None}
+        )
+        allowed = [json.dumps(str(status)) for status in sorted(from_statuses)]
+        pairs = [part for item in mapping.items() for part in item]
+        # #CRITICAL: concurrency: a Lua script runs without interleaving, so no
+        # other writer can change the status between the check and the write.
+        # #VERIFY: tests/integration/test_job_store_redis.py races two writers
+        # against a real redis-server.
+        changed = await cast(
+            "Awaitable[int]",
+            self._redis.eval(
+                _TRANSITION_SCRIPT,
+                1,
+                job_key(job_id),
+                str(self._ttl),
+                str(len(allowed)),
+                *allowed,
+                *pairs,
+            ),
+        )
+        return bool(changed)
