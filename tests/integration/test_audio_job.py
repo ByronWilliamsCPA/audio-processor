@@ -49,12 +49,15 @@ async def test_silent_upload_fails_before_the_vendor(
         "silent.mp3", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-t", "3"
     )
 
+    context = {"redis": FakeRedis()}
+    job = process_audio_job(
+        context,  # type: ignore[arg-type]
+        "silent-job",
+        {"input": {"file_path": str(source)}},
+    )
+
     with pytest.raises(ValidationError, match="silent"):
-        await process_audio_job(
-            {"redis": FakeRedis()},  # type: ignore[arg-type]
-            "silent-job",
-            {"input": {"file_path": str(source)}},
-        )
+        await job
 
     vendor.assert_not_called()  # type: ignore[attr-defined]
 
