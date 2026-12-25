@@ -9,44 +9,35 @@ tags:
   - architecture
 ---
 
-This document describes the architecture and design decisions for Audio Processor.
+This page is a map of the source tree. The components and the data flow are on the
+[Level 1 page](../architecture/diagrams/level-1/index.md).
 
 ## Project Structure
 
 ```text
-audio_processor/
-├── src/
-│   └── audio_processor/
-│       ├── __init__.py          # Package initialization
-│       ├── core/                # Core functionality
-│       │   ├── config.py        # Configuration with Pydantic
-│       │   └── ...
-│       ├── utils/               # Utility modules
-│       │   ├── logging.py       # Structured logging
-│       │   └── ...
-│       └── cli.py               # CLI entry point
-├── tests/                       # Test suite
-├── docs/                        # Documentation
-└── pyproject.toml               # Project configuration
+audio-processor/
+├── src/audio_processor/
+│   ├── api/          # FastAPI application, routes, errors, authentication, upload guard
+│   ├── asr/          # Deepgram and ElevenLabs over httpx, saved responses, key terms
+│   ├── contracts/    # TranscriptMetadata model
+│   ├── core/         # Settings, job store, models, error codes, files, redaction
+│   ├── jobs/         # Pipeline stages, ARQ worker, deadlines, housekeeping, local runs
+│   ├── middleware/   # Empty package
+│   ├── services/     # Audio preparation, quality, transcript files, callbacks
+│   ├── utils/        # Logging
+│   └── cli.py        # Command line
+├── tests/            # Test suite
+├── docs/             # Documentation
+└── pyproject.toml    # Project configuration
 ```
 
 ## Design Principles
 
-### 1. Type Safety
-
-All code is fully typed with BasedPyright strict mode validation.
-
-### 2. Structured Logging
-
-Uses structlog for structured, JSON-formatted logs in production.
-
-### 3. Configuration Management
-
-Pydantic Settings for type-safe configuration from environment variables.
-
-### 4. CLI Design
-
-Click framework for a structured command-line interface with subcommands.
+- **Types**: BasedPyright checks `src/` in strict mode.
+- **Logging**: structlog; set `JSON_LOGS=true` for JSON lines.
+- **Configuration**: Pydantic Settings, read from the environment and `.env`.
+- **Command line**: Click.
+- **One pipeline**: the worker and the command line run the same stages (`jobs/pipeline.py`).
 
 ## Dependencies
 
@@ -54,4 +45,4 @@ See `pyproject.toml` for the complete dependency list.
 
 ## Architecture Decision Records
 
-See the [ADRs directory](../ADRs/README.md) for documented architecture decisions.
+See the [decision records](../planning/adr/README.md).

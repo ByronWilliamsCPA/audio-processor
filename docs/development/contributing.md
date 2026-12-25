@@ -15,7 +15,7 @@ Thank you for your interest in contributing to Audio Processor!
 
 ### Prerequisites
 
-- Python 3.12+
+- Python 3.11, 3.12 or 3.13
 - UV package manager
 - Git
 
@@ -24,7 +24,7 @@ Thank you for your interest in contributing to Audio Processor!
 ```bash
 # Clone the repository
 git clone https://github.com/ByronWilliamsCPA/audio-processor
-cd audio_processor
+cd audio-processor
 
 # Install dependencies
 uv sync --all-extras

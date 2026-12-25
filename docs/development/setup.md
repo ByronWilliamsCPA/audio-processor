@@ -13,17 +13,12 @@ This guide walks you through setting up a complete development environment for A
 
 ## Prerequisites
 
-### Required
-
-- **Python 3.12+** - [Download Python](https://www.python.org/downloads/)
-- **UV** - Fast Python package manager
+- **Python 3.11, 3.12 or 3.13** - [Download Python](https://www.python.org/downloads/)
+- **UV** - Python package manager
 - **Git** - Version control
-- **Docker & Docker Compose** - For Redis and containerized development
-
-### Optional
-
-- **FFmpeg** - Required for local audio processing (included in Docker)
-- **Redis** - Can run locally or via Docker
+- **FFmpeg** (`ffmpeg` and `ffprobe`) - needed to prepare audio and by the integration tests
+- **Redis** (`redis-server`) - needed by the HTTP service and by the integration tests
+- **Docker with Compose** - optional, for the container stacks
 
 ## Quick Start (5 minutes)
 
@@ -43,7 +38,7 @@ uv run pre-commit install
 
 # 5. Copy environment template
 cp .env.example .env
-# Edit .env and add your DEEPGRAM_API_KEY
+# Edit .env and add your DEEPGRAM_API_KEY or ELEVENLABS_API_KEY
 
 # 6. Run tests to verify setup
 uv run pytest tests/ -v
@@ -86,7 +81,7 @@ uv sync --all-extras
 # This installs:
 # - Core dependencies (pydantic, structlog, click)
 # - Audio processing (numpy, soundfile); FFmpeg itself is installed separately
-# - Web API (FastAPI, uvicorn) and speech-to-text (deepgram-sdk)
+# - Web API (FastAPI, uvicorn) and httpx for the vendor calls; there is no vendor SDK
 # - Job queue (arq, redis)
 # - Development tools (pytest, ruff, basedpyright)
 ```
@@ -97,8 +92,8 @@ uv sync --all-extras
 # Copy the example environment file
 cp .env.example .env
 
-# Edit .env and add your Deepgram API key
-# Get one from: https://console.deepgram.com/
+# Edit .env and add a vendor API key
+# Deepgram: https://console.deepgram.com/  ElevenLabs: https://elevenlabs.io/
 ```
 
 **Minimum required configuration:**
@@ -107,17 +102,17 @@ cp .env.example .env
 DEEPGRAM_API_KEY=your-api-key-here
 ```
 
+The HTTP service also needs `JOB_STORE_BACKEND=redis` and `ENQUEUE_ENABLED=true`; see
+[Configuration](../guides/configuration.md).
+
 ### Step 4: Set Up Pre-commit Hooks
 
 ```bash
 uv run pre-commit install
 ```
 
-This installs hooks that run on every commit:
-- Code formatting (Ruff)
-- Linting (Ruff)
-- Type checking (BasedPyright)
-- Security scanning (Bandit, TruffleHog)
+The hooks in `.pre-commit-config.yaml` run on each commit and include Ruff formatting and linting, BasedPyright,
+Bandit, secret scanning (TruffleHog, detect-secrets), a front matter check for `docs/` and an em-dash check.
 
 ### Step 5: Verify Setup
 
@@ -136,22 +131,24 @@ uv run uvicorn audio_processor.api:app --reload
 # Visit http://localhost:8000/docs
 ```
 
+For jobs to run, `redis-server` and the worker (`uv run arq audio_processor.jobs.worker.WorkerSettings`) must run too.
+
 ## Docker Development Environment
 
-For a complete development stack with Redis:
+The compose stacks were not run while this page was last revised. For a development stack with Redis:
 
 ```bash
 # Start all services (app, redis, worker)
-docker-compose up -d
+docker compose up -d
 
 # View logs
-docker-compose logs -f
+docker compose logs -f
 
 # Check service health
-docker-compose ps
+docker compose ps
 
 # Stop services
-docker-compose down
+docker compose down
 ```
 
 ### Services
@@ -159,17 +156,17 @@ docker-compose down
 | Service | Port | Description |
 |---------|------|-------------|
 | app | 8000 | FastAPI API server |
-| redis | 6379 | Job queue and caching |
+| redis | 6379 | Job queue and job records |
 | worker | - | Background job processor |
 
 ### Rebuilding After Changes
 
 ```bash
 # Rebuild after dependency changes
-docker-compose up -d --build
+docker compose up -d --build
 
 # Rebuild specific service
-docker-compose up -d --build app
+docker compose up -d --build app
 ```
 
 ## Troubleshooting
@@ -235,7 +232,7 @@ brew install ffmpeg
 sudo apt-get install ffmpeg
 
 # Or use Docker (FFmpeg is included)
-docker-compose up -d
+docker compose up -d
 ```
 
 ### Docker Issues
@@ -244,15 +241,15 @@ docker-compose up -d
 
 ```bash
 # Check service status
-docker-compose ps
+docker compose ps
 
 # View logs for specific service
-docker-compose logs app
-docker-compose logs redis
+docker compose logs app
+docker compose logs redis
 
 # Reset everything
-docker-compose down -v
-docker-compose up -d --build
+docker compose down -v
+docker compose up -d --build
 ```
 
 **Problem: Port already in use**
@@ -273,7 +270,7 @@ REDIS_PORT=6380
 
 ```bash
 # If using Docker
-docker-compose ps  # Check redis is running
+docker compose ps  # Check redis is running
 
 # If running locally
 redis-cli ping  # Should return PONG
@@ -361,7 +358,7 @@ uv run ruff check . --fix
 uv run basedpyright src/
 
 # Security scan
-uv run bandit -r src/
+uv run bandit -c pyproject.toml -r src/ -ll
 
 # All checks at once
 uv run pre-commit run --all-files
