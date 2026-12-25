@@ -7,7 +7,11 @@ import re
 import pytest
 from docling_core.types.doc.webvtt import WebVTTCueVoiceSpan, WebVTTFile
 
-from audio_processor.core.exceptions import AudioProcessorError, ErrorCode
+from audio_processor.core.exceptions import (
+    AudioProcessorError,
+    ErrorCode,
+    ValidationError,
+)
 from audio_processor.core.models import UtteranceKind
 from audio_processor.services.transcript_formatter import (
     ARTIFACT_CONTENT_TYPES,
@@ -298,3 +302,9 @@ def test_the_summary_stays_out_of_text_and_subtitles():
         assert "committee met" not in artifacts[name], name
     for name in ("transcript.html", "docling_dom.json", "TranscriptMetadata.json"):
         assert "The committee met." in artifacts[name], name
+
+
+@pytest.mark.parametrize("duration", [0.0, -1.0, float("nan"), float("inf")])
+def test_a_duration_that_cannot_be_right_is_refused(duration):
+    with pytest.raises(ValidationError):
+        render_artifacts(meeting(), make_context(audio_duration_seconds=duration))

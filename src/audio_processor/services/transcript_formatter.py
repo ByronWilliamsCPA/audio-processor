@@ -10,11 +10,16 @@ from __future__ import annotations
 
 import html
 import json
+import math
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
 
-from audio_processor.core.exceptions import AudioProcessorError, ErrorCode
+from audio_processor.core.exceptions import (
+    AudioProcessorError,
+    ErrorCode,
+    ValidationError,
+)
 from audio_processor.core.models import UtteranceKind
 from audio_processor.services.dom_builder import build_document
 from audio_processor.services.html_transcript import render_html
@@ -398,6 +403,21 @@ def _require_speech(result: TranscriptionResult) -> None:
     raise AudioProcessorError(msg, error_code=ErrorCode.NO_SPEECH)
 
 
+def _require_duration(context: ArtifactContext) -> None:
+    """Refuse a duration that no share or cue time can be computed from.
+
+    Args:
+        context (ArtifactContext): Job facts.
+
+    Raises:
+        ValidationError: If the duration is not a positive, finite number.
+    """
+    duration = context.audio_duration_seconds
+    if not (math.isfinite(duration) and duration > 0):
+        msg = "audio duration must be a positive number of seconds"
+        raise ValidationError(msg, field="audio_duration_seconds", value=duration)
+
+
 def render_artifacts(
     result: TranscriptionResult, context: ArtifactContext
 ) -> dict[str, str]:
@@ -416,9 +436,10 @@ def render_artifacts(
 
     Raises:
         AudioProcessorError: With ``NO_SPEECH`` or ``TRANSCRIPT_PARSE_ERROR``.
-        ValidationError: If a supplied document or trace identifier is not a
-            UUID.
+        ValidationError: If the audio duration is not positive, or a supplied
+            document or trace identifier is not a UUID.
     """
+    _require_duration(context)
     prepared = prepared_result(result, context.audio_duration_seconds)
     _require_speech(prepared)
     labels = speaker_labels(prepared)
