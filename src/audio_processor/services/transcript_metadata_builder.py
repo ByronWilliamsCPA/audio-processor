@@ -238,6 +238,9 @@ def build_transcript_metadata(
 ) -> TranscriptMetadata:
     """Assemble the stage output.
 
+    A supplied document or trace identifier that is not a UUID raises
+    ``ValidationError``.
+
     Args:
         result (TranscriptionResult): The transcript, already prepared.
         context (ArtifactContext): Job facts.
@@ -245,10 +248,6 @@ def build_transcript_metadata(
 
     Returns:
         TranscriptMetadata: The file's content.
-
-    Raises:
-        ValidationError: If a supplied document or trace identifier is not a
-            UUID.
     """
     labels = speaker_labels(result)
     engine = result.metadata

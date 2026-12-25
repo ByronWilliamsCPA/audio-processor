@@ -172,8 +172,9 @@ class ReviewReport(_Model):
     """The content of review.json.
 
     Attributes:
-        status (str): Always ``machine_draft``.
-        method (str): ``low_confidence`` or ``cross_check``.
+        status (Literal["machine_draft"]): The review status.
+        method (Literal["low_confidence", "cross_check"]): How passages were
+            chosen.
         disclaimer (str): What the list does not mean.
         provider (str): Vendor of the transcript.
         model (str): Its model.

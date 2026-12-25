@@ -423,7 +423,10 @@ def render_artifacts(
 ) -> dict[str, str]:
     """Render every artifact of a finished transcription.
 
-    Any failure is raised. A job never completes with some artifacts missing.
+    Any failure is raised, so a job never completes with some artifacts missing.
+    ``AudioProcessorError`` carries ``NO_SPEECH`` or ``TRANSCRIPT_PARSE_ERROR``.
+    ``ValidationError`` means the audio duration is not positive, or a supplied
+    document or trace identifier is not a UUID.
 
     Args:
         result (TranscriptionResult): The vendor's transcript.
@@ -433,11 +436,6 @@ def render_artifacts(
     Returns:
         dict[str, str]: File name to file content, one entry for every name in
         ``ARTIFACT_CONTENT_TYPES``.
-
-    Raises:
-        AudioProcessorError: With ``NO_SPEECH`` or ``TRANSCRIPT_PARSE_ERROR``.
-        ValidationError: If the audio duration is not positive, or a supplied
-            document or trace identifier is not a UUID.
     """
     _require_duration(context)
     prepared = prepared_result(result, context.audio_duration_seconds)

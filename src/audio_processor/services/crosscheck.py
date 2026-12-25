@@ -684,7 +684,7 @@ class Position:
     Attributes:
         a (tuple[Token, ...]): Primary tokens, empty for an insertion.
         b (tuple[Token, ...]): Secondary tokens, empty for a deletion.
-        kind (str): ``match``, ``sub``, ``a_only`` or ``b_only``.
+        kind (Literal["match", "sub", "a_only", "b_only"]): How they pair.
         repeat (bool): A one-sided word that repeats its neighbour.
     """
 
@@ -941,7 +941,7 @@ class Difference:
     Attributes:
         position (int): Index of the aligned position, used to find runs.
         kind (DifferenceKind): What sort of disagreement this is.
-        side (str): ``both``, ``primary`` or ``secondary``: who has words here.
+        side (Literal["both", "primary", "secondary"]): Who has words here.
         primary_words (tuple[int, ...]): Indices into ``speech_words(primary)``.
         primary_text (str): The primary vendor's words.
         secondary_text (str): The second vendor's words.

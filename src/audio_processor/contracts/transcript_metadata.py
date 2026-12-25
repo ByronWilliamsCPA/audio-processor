@@ -73,7 +73,8 @@ class AudioQuality(_Contract):
         clipping_ratio (float | None): Share of clipped samples.
         silence_ratio (float | None): Share of silence.
         speech_ratio (float): Share of the recording covered by spoken words.
-        speech_ratio_method (str): How ``speech_ratio`` was computed.
+        speech_ratio_method (Literal["asr_words"]): How ``speech_ratio`` was
+            computed.
         quality_level (str | None): Overall grade.
         warnings (tuple[str, ...]): Quality warnings.
     """
@@ -95,8 +96,8 @@ class AsrMetadata(_Contract):
         model (str): Model.
         language (str): Language code.
         confidence (float | None): Mean word confidence.
-        confidence_method (str | None): How the vendor's numbers were turned
-            into ``confidence``. Scales of different vendors do not compare.
+        confidence_method (Literal["vendor_word_mean", "exp_logprob_word_mean"] | None):
+            How the vendor's numbers were turned into ``confidence``. Scales of different vendors do not compare.
         processing_time_seconds (float | None): Vendor request time.
         diarized (bool): Whether speakers are labelled.
         key_terms_count (int): Terms given to the vendor.
@@ -159,7 +160,7 @@ class TranscriptUtterance(_Contract):
         speaker_id (str | None): Speaker, or null when unknown.
         confidence (float | None): Mean word confidence.
         words (tuple[WordTiming, ...]): Word timings.
-        kind (str): ``speech`` or ``audio_event`` (added).
+        kind (Literal["speech", "audio_event"]): Speech or a sound (added).
         playback_url (str): Relative media fragment (added).
     """
 
@@ -221,7 +222,7 @@ class Producer(_Contract):
     """What wrote the file (added to the contract).
 
     Attributes:
-        name (str): This service.
+        name (Literal["audio-processor"]): This service.
         version (str): Its version.
         docling_core_version (str): Library that wrote the DOM.
         docling_schema_version (str): DOM schema version.
@@ -237,11 +238,11 @@ class TranscriptMetadata(_Contract):
     """The whole of TranscriptMetadata.json (contract section 3.1).
 
     Attributes:
-        schema_version (str): Version of this shape (added).
+        schema_version (Literal["1.1"]): Version of this shape (added).
         job_id (str): Processing job (added).
         document_id (UUID): Document identifier from Ingest.
         trace_id (UUID): Pipeline run identifier.
-        source_track (str): Always ``audio``; tells Unify to skip OCR.
+        source_track (Literal["audio"]): Tells Unify to skip OCR.
         source_file (str): Name of the uploaded file.
         source (SourceInfo): Hashes of the upload and the sent audio (added).
         audio_properties (AudioProperties): Duration and format.
@@ -251,7 +252,8 @@ class TranscriptMetadata(_Contract):
         transcription (Transcription): Text and utterances.
         speakers (tuple[TranscriptSpeaker, ...]): Speakers.
         summary (str | None): Vendor summary.
-        review_status (str): Whether a person has checked it (added).
+        review_status (Literal["machine_draft", "human_reviewed"]): Whether a
+            person has checked it (added).
         producer (Producer): What wrote the file (added).
         created_at (datetime): When it was written (added).
         docling_document (dict[str, JsonValue]): The assembled DOM.
