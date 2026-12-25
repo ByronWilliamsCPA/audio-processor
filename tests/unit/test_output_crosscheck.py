@@ -219,3 +219,31 @@ def test_a_hyphen_is_not_read_as_a_minus_sign(primary, secondary):
     check = compare_transcripts(transcript(primary), transcript(secondary))
 
     assert check.differences == ()
+
+
+@pytest.mark.parametrize(
+    ("language", "primary", "secondary"),
+    [
+        ("hi", "\u0915\u093e \u0926\u093f\u0928", "\u0915\u0940 \u0926\u093f\u0928"),
+        ("th", "\u0e01\u0e34\u0e19", "\u0e01\u0e31\u0e19"),
+    ],
+    ids=["hindi", "thai"],
+)
+def test_words_that_differ_only_in_a_vowel_mark_are_a_difference(
+    language, primary, secondary
+):
+    first = transcript(primary)
+    first = first.model_copy(
+        update={"metadata": first.metadata.model_copy(update={"language": language})}
+    )
+
+    check = compare_transcripts(first, transcript(secondary))
+
+    assert len(check.differences) == 1
+
+
+def test_punctuation_and_joiners_are_still_ignored_in_other_languages():
+    assert normalised("\u0915\u093e\u200d, \u0926\u093f\u0928!", english=False) == [
+        "\u0915\u093e",
+        "\u0926\u093f\u0928",
+    ]

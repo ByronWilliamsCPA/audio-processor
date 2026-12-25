@@ -350,6 +350,29 @@ def _word_parts(piece: str, index: int, *, lead: bool) -> list[_Part]:
     ]
 
 
+def _bare_words(text: str) -> list[str]:
+    """Split text at everything that is not a letter, a digit or a mark.
+
+    A regular expression's word characters leave out combining marks, which
+    carry the vowels of Hindi, Thai and other scripts. Invisible format
+    characters, such as joiners, are dropped without splitting the word.
+
+    Args:
+        text (str): Lower-case text.
+
+    Returns:
+        list[str]: The words.
+    """
+    kept: list[str] = []
+    for char in text:
+        category = unicodedata.category(char)
+        if category[0] in "LMN":
+            kept.append(char)
+        elif category != "Cf":
+            kept.append(" ")
+    return "".join(kept).split()
+
+
 def _parts(text: str, index: int, *, english: bool) -> list[_Part]:
     """Split one vendor word into normalised parts.
 
@@ -365,9 +388,7 @@ def _parts(text: str, index: int, *, english: bool) -> list[_Part]:
     if not english:
         return [
             _Part(piece, index, index, "word", lead=position == 0)
-            for position, piece in enumerate(
-                m.group(0) for m in re.finditer(r"\w+", lowered)
-            )
+            for position, piece in enumerate(_bare_words(lowered))
         ]
     parts: list[_Part] = []
     for match in _PIECE.finditer(lowered.replace("&", " and ")):
