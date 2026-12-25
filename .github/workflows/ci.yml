@@ -41,9 +41,10 @@ jobs:
       fail-on-llm-tags: false
       no-build: false  # project uses hatchling build backend; uv must build the editable install
 
-  # The shared pipeline above installs no FFmpeg, so tests that drive the real
-  # ffmpeg and ffprobe programs would skip there, including the tests that
-  # prove an uploaded playlist cannot read other files. This job runs them.
+  # The shared pipeline above installs no FFmpeg and no Redis server, so tests
+  # that drive the real programs would skip there, including the tests that
+  # prove an uploaded playlist cannot read other files and that a stopped
+  # worker does not pay twice. This job runs them.
   media:
     name: Media Tests (real FFmpeg)
     runs-on: ubuntu-latest
@@ -59,17 +60,21 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - name: Install FFmpeg
+      - name: Install FFmpeg and Redis
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg
+          sudo apt-get install -y --no-install-recommends ffmpeg redis-server
           ffmpeg -version
           ffprobe -version
+          redis-server --version
       - name: Install uv
         uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884  # v10.3.0
         with:
           python-version: '3.12'
-      - name: Run tests that need FFmpeg
+      - name: Run tests that need FFmpeg and Redis
+        env:
+          # Fail, instead of skipping, if a program the tests need is missing.
+          REQUIRE_SERVICES: '1'
         run: |
           uv sync --frozen --all-extras
           uv run pytest tests/integration --no-cov -p no:cacheprovider -rs
