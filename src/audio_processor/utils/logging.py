@@ -187,6 +187,8 @@ def setup_logging(
     # Configure structlog processors
     processors: list[Processor] = [
         structlog.stdlib.filter_by_level,
+        # Values bound for the current task or thread, such as the job id.
+        structlog.contextvars.merge_contextvars,
         structlog.stdlib.add_logger_name,
         structlog.stdlib.add_log_level,
         structlog.stdlib.PositionalArgumentsFormatter(),

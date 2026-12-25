@@ -287,8 +287,10 @@ async def test_an_unreachable_vendor_prints_no_key(
     printed = caplog.text + "".join(capfd.readouterr())
     assert status["status"] == "failed", status
     assert status["error_code"] == "ASR_ERROR"
-    # The failure was logged, and the key is nowhere in it.
-    assert "asr_call_retrying" in printed
+    # The failure was logged, naming the job even from modules that do not know
+    # it, and the key is nowhere in it.
+    lines = [record.getMessage() for record in caplog.records]
+    assert any("asr_call_retrying" in line and job_id in line for line in lines)
     assert "job_failed" in printed
     assert KEY not in printed
     assert KEY not in json.dumps(status)

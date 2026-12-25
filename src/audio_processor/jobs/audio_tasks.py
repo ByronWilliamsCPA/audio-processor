@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Final, TypeVar, cast
 
 import anyio
 import anyio.to_thread
+import structlog
 from arq.worker import Retry
 
 from audio_processor.asr.base import ASRRequest
@@ -425,5 +426,7 @@ async def process_audio_job(ctx: dict[str, object], job_id: str) -> dict[str, st
     Returns:
         dict[str, str]: The job id and its status.
     """
-    status = await _Attempt(ctx, job_id).run()
+    # Every log line of the job, from any module or stage thread, names it.
+    with structlog.contextvars.bound_contextvars(job_id=job_id):
+        status = await _Attempt(ctx, job_id).run()
     return {"job_id": job_id, "status": status}
