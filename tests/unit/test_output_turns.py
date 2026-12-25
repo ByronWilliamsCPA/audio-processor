@@ -11,6 +11,7 @@ from audio_processor.services.turns import (
     format_clock,
     merge_turns,
     prepared_result,
+    seconds_to_ms,
     speaker_labels,
     speech_words,
     time_blocks,
@@ -173,3 +174,8 @@ def test_speech_words_skip_sounds():
     )
 
     assert [w.text for w in speech_words(result)] == ["one"]
+
+
+@pytest.mark.parametrize(("seconds", "milliseconds"), [(1.001, 1001), (4.35, 4350)])
+def test_milliseconds_are_rounded_not_cut_off(seconds, milliseconds):
+    assert seconds_to_ms(seconds) == milliseconds

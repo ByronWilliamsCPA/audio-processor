@@ -230,3 +230,16 @@ def test_a_next_word_that_only_starts_at_the_window_end_is_left_out():
     window = review_of(result)["windows"][0]
 
     assert (window["end_ms"], window["text"]) == (4000, "doubtful b c d")
+
+
+def test_a_lone_stutter_of_one_vendor_is_not_listed():
+    primary = make_result(make_utterance(1, "we will we vote", 0, 4, confidence=1.0))
+    second = make_result(
+        make_utterance(1, "we will we we vote", 0, 4, confidence=1.0),
+        provider="elevenlabs",
+    )
+
+    report = review_of(primary, secondary_result=second)
+
+    assert report["windows"] == []
+    assert report["cross_check"]["agreed_positions"] < 5
