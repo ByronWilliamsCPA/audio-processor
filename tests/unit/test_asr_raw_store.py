@@ -5,6 +5,9 @@ from __future__ import annotations
 import hashlib
 import json
 import stat
+import subprocess
+import sys
+import textwrap
 from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -147,6 +150,33 @@ def test_a_call_can_be_claimed_once(store):
 
     assert store.pending_call("deepgram") is None
     assert store.begin_call("deepgram", "third") is True
+
+
+def test_a_marker_that_cannot_be_written_is_not_left_behind(store):
+    """On a full disk nothing is sent, so nothing may block a later attempt."""
+    script = textwrap.dedent(
+        """
+        import resource, sys
+        from pathlib import Path
+        from audio_processor.asr.raw_store import RawStore
+
+        _, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (0, hard))  # no byte fits
+        try:
+            RawStore(Path(sys.argv[1])).begin_call("deepgram", "first")
+        except OSError:
+            sys.exit(3)
+        """
+    )
+
+    # A separate process, so the limit cannot reach the test run itself.
+    done = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", script, str(store.directory)], check=False
+    )
+
+    assert done.returncode == 3
+    assert store.pending_call("deepgram") is None
+    assert store.begin_call("deepgram", "first") is True
 
 
 def test_an_unreadable_marker_still_counts(store):

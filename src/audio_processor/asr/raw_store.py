@@ -210,6 +210,9 @@ class RawStore:
         Returns:
             bool: False, and nothing is written, if a call of this vendor is
                 already marked as started.
+
+        Raises:
+            OSError: If the mark cannot be written. No marker is left.
         """
         self._make_directory()
         marker = self._marker_path(provider)
@@ -224,10 +227,16 @@ class RawStore:
             descriptor = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError:
             return False
-        with os.fdopen(descriptor, "wb") as handle:
-            _ = handle.write(json.dumps(record).encode())
-            handle.flush()
-            os.fsync(handle.fileno())
+        try:
+            with os.fdopen(descriptor, "wb") as handle:
+                _ = handle.write(json.dumps(record).encode())
+                handle.flush()
+                os.fsync(handle.fileno())
+        except OSError:
+            # Nothing is sent when the claim fails (a full disk, say), so the
+            # marker must not stay and report a call that never happened.
+            marker.unlink(missing_ok=True)
+            raise
         _sync_directory(self._directory)
         return True
 
