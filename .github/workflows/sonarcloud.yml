@@ -106,6 +106,13 @@ jobs:
           curl -LsSf https://astral.sh/uv/install.sh | sh
           echo "$HOME/.cargo/bin" >> $GITHUB_PATH
 
+      # Without these the tests that run real FFmpeg and Redis are skipped, and
+      # the code only they reach, the command line among it, counts as untested.
+      - name: Install FFmpeg and Redis
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg redis-server
+
       - name: Install dependencies
         run: |
           uv sync --frozen --all-extras
