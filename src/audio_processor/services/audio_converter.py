@@ -453,7 +453,8 @@ class AudioConverter:
         that pads from time 0 would then pad the whole elapsed time again, and
         every later time would move. The first pass evens out the format and
         keeps the source timestamps; the second pads a stream that never
-        changes.
+        changes. A pass that fails raises; see ``_decode`` and
+        ``_fill_timeline``.
 
         Args:
             source (Path): Source media file.
@@ -461,11 +462,6 @@ class AudioConverter:
             limit_seconds (float): Longest output to write.
             timeout_seconds (float): Seconds before ffmpeg is stopped, shared
                 by both passes.
-
-        Raises:
-            ValidationError: If the source decodes to far more audio than the
-                limit.
-            AudioProcessorError: If FFmpeg fails or cannot keep the timeline.
         """
         deadline = time.monotonic() + timeout_seconds
         handle, name = tempfile.mkstemp(suffix=".nut", dir=self.temp_dir)
