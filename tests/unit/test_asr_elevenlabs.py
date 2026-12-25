@@ -209,6 +209,26 @@ def test_words_are_spaced_when_there_are_no_spacing_items():
     assert parse(body).utterances[0].text == "a b"
 
 
+@pytest.mark.parametrize(
+    ("text", "items"),
+    [
+        # Japanese gets no spacing items at all.
+        ("\u4eca\u65e5\u306f\u3002", ["\u4eca", "\u65e5", "\u306f", "\u3002"]),
+        # Only the space the vendor wrote is kept.
+        ("\u4f1a\u8b70 ok", ["\u4f1a", "\u8b70", "ok"]),
+    ],
+    ids=["japanese", "one-space"],
+)
+def test_languages_without_spacing_items_follow_the_vendor_text(text, items):
+    words = [word(item, i, i + 1) for i, item in enumerate(items)]
+    body = {"language_code": "jpn", "text": text, "words": words}
+
+    result = parse(body, ASRRequest(language="multi"))
+
+    assert [u.text for u in result.utterances] == [text]
+    assert [w.word for w in result.words] == items
+
+
 def test_missing_values_stay_unknown():
     body = {"text": "hi", "words": [{"text": "hi"}]}
 

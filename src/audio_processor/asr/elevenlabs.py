@@ -210,7 +210,8 @@ class ElevenLabsProvider:
             raise TranscriptParseError(PROVIDER, "no transcript text or word list")
 
         entries = [as_mapping(item) or {} for item in items]
-        # Spacing items say where spaces go; without any, assume one per word.
+        # Spacing items say where spaces go. Japanese, Chinese, Thai and a few
+        # other languages get none, so then the vendor's full text decides.
         has_spacing = any(entry.get("type") == "spacing" for entry in entries)
 
         duration = max(finite_float(payload.get("audio_duration_secs")) or 0.0, 0.0)
@@ -218,6 +219,7 @@ class ElevenLabsProvider:
         words: list[SpokenWord] = []
         events: list[AudioEvent] = []
         spaced = False
+        cursor = 0
         for entry in entries:
             if entry.get("type") == "spacing":
                 spaced = True
@@ -243,7 +245,10 @@ class ElevenLabsProvider:
                 speaker=_speaker(entry.get("speaker_id")) if request.diarize else None,
                 punctuated_word=text.strip(),
             )
-            words.append(SpokenWord(word, " " if spaced or not has_spacing else ""))
+            joiner, cursor = _joiner(
+                transcript, word.word, cursor, spaced if has_spacing else None
+            )
+            words.append(SpokenWord(word, joiner))
             spaced = False
         if clock.repaired:
             logger.warning(
@@ -280,6 +285,32 @@ class ElevenLabsProvider:
             rate += _KEYTERM_PRICE_PER_HOUR
         hours = Decimal(str(max(duration_seconds, 0.0))) / 3600
         return (hours * rate).quantize(Decimal("0.000001"))
+
+
+def _joiner(
+    transcript: str, word: str, cursor: int, spaced: bool | None
+) -> tuple[str, int]:
+    """Say what separates a word from the one before it.
+
+    Args:
+        transcript (str): The vendor's full text.
+        word (str): Next word, without surrounding whitespace.
+        cursor (int): Position after the previous word found in the text.
+        spaced (bool | None): Whether a spacing item came before the word, or
+            None when the response has no spacing items to go by.
+
+    Returns:
+        tuple[str, int]: A space or nothing, and the new cursor. Without
+            spacing items the full text decides; a word that cannot be found
+            there gets a space.
+    """
+    if spaced is not None:
+        return (" " if spaced else ""), cursor
+    found = transcript.find(word, cursor)
+    if found < 0:
+        return " ", cursor
+    joiner = " " if found and transcript[found - 1].isspace() else ""
+    return joiner, found + len(word)
 
 
 def _language_code(language: str) -> str:
