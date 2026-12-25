@@ -82,12 +82,54 @@ how the service behaves, and so need checking when it changes:
   demuxers** (`services/audio_converter.py`, `INPUT_RESTRICTIONS`). This keeps
   uploads away from librist (Mbed TLS, cJSON), libssh and ZeroMQ (krb5), and
   the DASH and IMF demuxers (libxml2).
-- **libxml2 is the weakest case.** It is also linked through librsvg, FFmpeg's
-  SVG decoder. No allowed container was found to select that decoder, but this
-  is not proven. Passing `-codec_whitelist` to FFmpeg would settle it.
+- **FFmpeg is told which decoders may be handed upload data**
+  (`-codec_whitelist`, `services/audio_converter.py`): every audio decoder, and
+  every video decoder except the picture formats that only a file name can
+  select, SVG among them. No subtitle or data decoder is on the list. This keeps
+  upload data away from librsvg (libxml2). See "libxml2 and the SVG decoder".
 - **No XML parser or database is used by the service** (expat, SQLite).
 - **The container has no display, no setuid files and runs as an unprivileged
   user** (libX11, libXi, libXrender, util-linux, libacl).
+
+### libxml2 and the SVG decoder
+
+libxml2 (CVE-2026-6653, CRITICAL, and six more advisories) is also linked
+through librsvg, FFmpeg's SVG decoder. This file used to say that no allowed
+container had been found to select that decoder. **That was wrong.** An AAC
+upload with an APE tag at its end adds a picture whose format FFmpeg takes from
+a file name inside the tag. With a name ending in `.svg`, `ffprobe` (run by the
+API to validate) and `ffmpeg` (run by the worker) handed the picture to
+librsvg, which parsed it with libxml2. The same route reached many other picture
+decoders, and a Matroska file could reach the PGS subtitle decoder. Seen with
+FFmpeg 6.1.1 (Ubuntu) and 7.1.6 (this image) before decoders were limited.
+
+What is now shown, on both builds, by
+`tests/integration/test_audio_decoders.py` and by tracing the decoder calls over
+crafted files:
+
+- No command of the service hands upload data to librsvg, to another picture
+  format that only a file name selects, or to a subtitle decoder. librsvg
+  parses nothing.
+- For generated files of every accepted type, with common audio codecs, cover
+  art, subtitles and a range of video codecs, the verdict, the properties and
+  the prepared audio are the same with and without the lists.
+
+What is not shown, and why the `.trivyignore` entries stay:
+
+- librsvg is still **started**, without data. `ffprobe` opens a decoder for
+  every stream to describe it and refuses the whole file if it cannot, and
+  `avformat_find_stream_info` opens one without any list for a stream that is
+  still unknown at the end of a file. Its librsvg wrapper does nothing until it
+  gets data; that comes from reading the FFmpeg 7.1.6 source.
+- This closes the route through FFmpeg's decoders. It is not a proof that no
+  other code path in FFmpeg reaches libxml2.
+- Whether the flaw in CVE-2026-6653 itself could be triggered through librsvg
+  was not examined.
+- Upload data still reaches the video decoders, and the picture decoders that a
+  container can name (for example PNG, JPEG, TIFF, EXR and JPEG 2000). They
+  stay because a real video or cover picture may use them, and without the video
+  decoder a late audio track can lose its place.
+- Other FFmpeg builds than the two above were not examined.
 
 ### What the image no longer contains
 
