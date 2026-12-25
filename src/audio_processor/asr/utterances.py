@@ -92,6 +92,19 @@ class TranscriptParseError(TranscriptionError):
             service_name=vendor,
             error_code=ErrorCode.TRANSCRIPT_PARSE_ERROR,
         )
+        self.vendor: str = vendor
+        self.reason: str = reason
+
+    def __reduce__(self) -> str | tuple[object, ...]:
+        """Describe how to rebuild the error when it is unpickled.
+
+        The default for exceptions would pass the finished message to a
+        constructor that takes the vendor and the reason.
+
+        Returns:
+            str | tuple[object, ...]: Class, its arguments and the state.
+        """
+        return (type(self), (self.vendor, self.reason), self.__dict__)
 
 
 class WordClock:

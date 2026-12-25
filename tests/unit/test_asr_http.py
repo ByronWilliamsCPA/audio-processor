@@ -7,6 +7,7 @@ request was made. The last tests use real sockets on localhost.
 from __future__ import annotations
 
 import logging
+import pickle
 import socket
 import threading
 import traceback
@@ -22,6 +23,7 @@ from audio_processor.asr.http import (
     audio_content_type,
     parse_retry_after,
 )
+from audio_processor.asr.utterances import TranscriptParseError
 from audio_processor.core.exceptions import ErrorCode
 from tests.fixtures.asr import support
 
@@ -166,6 +168,31 @@ def test_retry_after_is_carried_on_the_error(audio):
     fake = support.Vendor(httpx.Response(429, headers={"Retry-After": "12"}))
 
     assert failure_of("deepgram", audio, fake).retry_after_seconds == 12.0
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ASRRequestError(
+            "Deepgram returned HTTP 429",
+            vendor="deepgram",
+            status_code=429,
+            transient=True,
+            retry_after_seconds=7.0,
+        ),
+        TranscriptParseError("elevenlabs", "the body is not JSON"),
+    ],
+    ids=["request", "parse"],
+)
+def test_errors_survive_pickling(error):
+    """arq pickles the exception a job raises; reading it back must work."""
+    # The bytes come from the line itself, so loading them is safe.
+    copy = pickle.loads(pickle.dumps(error))  # noqa: S301
+
+    assert type(copy) is type(error)
+    assert str(copy) == str(error)
+    assert copy.to_dict() == error.to_dict()
+    assert vars(copy) == vars(error)
 
 
 @pytest.mark.parametrize(

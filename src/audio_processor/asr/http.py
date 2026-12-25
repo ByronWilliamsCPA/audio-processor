@@ -16,6 +16,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
+from functools import partial
 from typing import TYPE_CHECKING, Final, cast
 
 import httpx
@@ -85,6 +86,19 @@ class ASRRequestError(TranscriptionError):
         )
         self.may_have_billed: bool = may_have_billed and not transient
         self.retry_after_seconds: float | None = retry_after_seconds
+        self.vendor: str = vendor
+
+    def __reduce__(self) -> str | tuple[object, ...]:
+        """Describe how to rebuild the error when it is unpickled.
+
+        ``vendor`` is keyword-only, which the default for exceptions cannot
+        pass back to the constructor.
+
+        Returns:
+            str | tuple[object, ...]: Constructor, its argument and the state.
+        """
+        build = partial(type(self), vendor=self.vendor)
+        return (build, (self.message,), self.__dict__)
 
 
 @dataclass(frozen=True, slots=True)
