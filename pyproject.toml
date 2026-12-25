@@ -27,6 +27,8 @@ dependencies = [
     "structlog>=23.1.0",
     "rich>=13.5.0",
     "click>=8.1.0",
+    # typing.override needs Python 3.12; this project also supports 3.11.
+    "typing-extensions>=4.12.0",
     # Security: Force patched version for CVE-2025-66418, CVE-2025-66471
     "urllib3>=2.6.0",
     # Cross-Version Compatibility Dependencies

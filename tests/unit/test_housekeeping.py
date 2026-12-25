@@ -5,9 +5,10 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import uuid
-from typing import TYPE_CHECKING, Any, cast, override
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
+from typing_extensions import override
 
 from audio_processor.core.job_store import InMemoryJobStore
 from audio_processor.jobs.housekeeping import keep_tidy

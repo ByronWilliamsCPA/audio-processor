@@ -21,12 +21,13 @@ import sys
 import traceback
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, cast, override
+from typing import TYPE_CHECKING, Final, cast
 
 import structlog
 from rich.console import Console
 from rich.logging import RichHandler
 from structlog.stdlib import BoundLogger
+from typing_extensions import override
 
 from audio_processor.core.redaction import configured_secrets, redact
 
