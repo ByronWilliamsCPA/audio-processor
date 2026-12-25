@@ -716,6 +716,32 @@ Coverage goes up, and the code does not work.
 
 ---
 
+### Gate jobs block egress with an empty allow list, and can finish without reporting
+
+- **Priority**: High
+- **Category**: CI/CD
+- **Discovered**: 2026-12-25
+
+**Issue**: The `gate` jobs in `reuse.yml` and `ci.yml` run harden-runner with `egress-policy: block` and
+`allowed-endpoints: ''`. harden-runner warns that no outbound rules will be configured, so the job is not
+blocking anything, while its DNS proxy does not know `*.actions.githubusercontent.com`, where the runner
+reports its result.
+
+**Context**: On 2026-12-25 the required check `Check REUSE Compliance` completed every step and was then
+cancelled at its 5 minute limit, three times in a row. It blocked the merge queue. Adding the runner's
+domain to the allow list let it report. The cause is likely but not proven: some runs with the empty list
+had passed.
+
+**Suggested Fix**: Give every blocking job an explicit allow list that includes
+`*.actions.githubusercontent.com:443`, as a gate job has no other network need.
+
+**Affected Files**:
+
+- `{{cookiecutter.project_slug}}/.github/workflows/reuse.yml`
+- `{{cookiecutter.project_slug}}/.github/workflows/ci.yml`
+
+---
+
 ## Submitting Feedback
 
 Once you've collected feedback, you can:
