@@ -317,7 +317,11 @@ def _sections(
 def _checks(
     windows: Sequence[ReviewWindow], turns: Sequence[Turn]
 ) -> tuple[_Check, ...]:
-    """Link each listed passage to the paragraph where it starts.
+    """Link each listed passage to the paragraph to read.
+
+    That is the paragraph holding its first flagged word. A passage without one
+    links to the last spoken paragraph that has started by then. A sound can
+    fall inside a sentence, so it is never chosen over speech.
 
     Args:
         windows (Sequence[ReviewWindow]): Passages to check.
@@ -326,17 +330,27 @@ def _checks(
     Returns:
         tuple[_Check, ...]: One entry per passage.
     """
-    starts = [turn.start for turn in turns]
-    return tuple(
-        _Check(
-            target=f"t{max(0, bisect_right(starts, window.start_ms / 1000) - 1)}",
-            clock=format_clock(window.start_ms / 1000),
-            until=format_clock(window.end_ms / 1000),
-            reasons=", ".join(_REASONS[reason] for reason in window.reasons),
-            differences=window.differences,
+    holding = {u.id: n for n, turn in enumerate(turns) for u in turn.utterances}
+    spoken = [n for n, turn in enumerate(turns) if turn.kind is UtteranceKind.SPEECH]
+    starts = [turns[n].start for n in spoken]
+    checks: list[_Check] = []
+    for window in windows:
+        if window.flagged_words:
+            number = holding[window.flagged_words[0].utterance_id]
+        else:
+            # Half a millisecond covers the rounding of the window's start.
+            at = bisect_right(starts, (window.start_ms + 0.5) / 1000)
+            number = spoken[max(0, at - 1)]
+        checks.append(
+            _Check(
+                target=f"t{number}",
+                clock=format_clock(window.start_ms / 1000),
+                until=format_clock(window.end_ms / 1000),
+                reasons=", ".join(_REASONS[reason] for reason in window.reasons),
+                differences=window.differences,
+            )
         )
-        for window in windows
-    )
+    return tuple(checks)
 
 
 def render_html(

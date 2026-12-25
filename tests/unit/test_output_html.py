@@ -222,6 +222,11 @@ def paragraph_of(page: str) -> str:
     return re.sub(r"<[^>]+>", "", body.split('<span dir="auto">', 1)[1])
 
 
+def paragraph_html(page: str, identifier: str) -> str:
+    """One transcript paragraph."""
+    return page.split(f'<p id="{identifier}"', 1)[1].split("</p>", 1)[0]
+
+
 def test_a_doubtful_word_in_unspaced_text_is_marked_where_it_is():
     utterance = make_unspaced_utterance(UNSPACED, doubtful=6, confidence=1.0)
 
@@ -243,3 +248,37 @@ def test_a_flagged_word_that_cannot_be_placed_marks_its_utterance():
     page = html_of(make_result(utterance))
 
     assert "<mark>the new chair</mark>" in page
+
+
+def test_a_place_to_check_links_to_the_paragraph_that_holds_the_word():
+    # A sound can fall inside a sentence; it gets its own, later paragraph.
+    words = "one two three four five six seven eight nine ten"
+    result = make_result(
+        make_utterance(1, words, 0.0, 30.0, confidence=[0.999] * 8 + [0.2, 0.999]),
+        make_utterance(2, "laughs", 10.0, 11.0, kind=UtteranceKind.AUDIO_EVENT),
+    )
+
+    page = html_of(result)
+
+    assert "<mark>nine</mark>" in paragraph_html(page, "t0")
+    checks = page.split('<h2 id="checks">', 1)[1]
+    assert re.findall(r'href="#(t\d+)"', checks) == ["t0"]
+
+
+def test_words_only_the_second_engine_heard_link_past_a_sound():
+    words = "one two three four five six seven eight nine ten"
+    primary = make_result(
+        make_utterance(1, words, 0.0, 30.0, confidence=1.0),
+        make_utterance(2, "laughs", 3.0, 4.0, kind=UtteranceKind.AUDIO_EVENT),
+    )
+    second = make_result(
+        make_utterance(
+            1, words.replace("nine", "nine all say aye"), 0.0, 30.0, confidence=1.0
+        ),
+        provider="elevenlabs",
+    )
+
+    page = html_of(primary, secondary_result=second)
+
+    checks = page.split('<h2 id="checks">', 1)[1]
+    assert re.findall(r'href="#(t\d+)"', checks) == ["t0"]
