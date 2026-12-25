@@ -395,14 +395,6 @@ known-first-party = ["audio_processor"]
 
 # Nox configuration
 "noxfile.py" = ["ANN", "D", "T20", "PLR", "INP", "PLC0415", "ERA001", "SIM105"]
-# Fuzz testing (Atheris harnesses have specific patterns)
-"fuzz/**/*.py" = [
-    "N802",   # TestOneInput required by Atheris
-    "S110",   # try-except-pass is intentional for fuzzing
-    "BLE",    # Blind except is necessary in fuzz targets
-    "INP",    # Fuzz tests are not packages
-    "ANN", "D", "TRY",
-]
 
 # Claude skills and scripts
 ".claude/**/*.py" = [

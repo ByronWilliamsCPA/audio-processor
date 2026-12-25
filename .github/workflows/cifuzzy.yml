@@ -1,29 +1,23 @@
-# CI-013: Intentional unregistered workflow -- continuous fuzzing via ClusterFuzzLite for security testing.
-# {{ cookiecutter.project_name }} - Continuous Fuzzing
-# ClusterFuzzLite workflow for automated security testing
+# CI-013: Intentional unregistered workflow -- continuous fuzzing with Atheris.
 #
-# This workflow uses Google's ClusterFuzzLite to continuously fuzz test
-# the codebase for vulnerabilities, crashes, and edge cases.
-#
-# Fuzzing Targets:
-#   - Input validation functions
-#   - Data parsers and sanitizers
-#   - File format handlers
-#
-# Duration: 600 seconds per run
-# Sanitizer: AddressSanitizer for memory safety
-# Reporting: SARIF results archived as a workflow artifact (GitHub Advanced
-#   Security billing changes removed Security-tab SARIF ingestion; see
-#   CHANGELOG.md, 2026-09)
+# Runs fuzz/fuzz_vendor_response.py: the vendor response parsers and the output
+# files built from them. A crash fails the job and uploads the input that
+# caused it. See fuzz/README.md.
 name: Continuous Fuzzing
 
 on:
-  workflow_dispatch:  # Manual trigger
+  workflow_dispatch:
   schedule:
-    # Weekly fuzzing run on Sundays at 7 AM UTC; on-PR fuzzing was removed because
-    # no fuzz targets are defined yet (no src/audio_processor/fuzz/ directory).
-    # Restore push/pull_request triggers when fuzz harnesses are added.
-    - cron: '0 7 * * 0'
+    - cron: '0 7 * * 0'  # Sundays at 07:00 UTC
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'src/audio_processor/**'
+      - 'fuzz/**'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.github/workflows/cifuzzy.yml'
 
 permissions:
   contents: read
@@ -34,63 +28,39 @@ concurrency:
 
 jobs:
   fuzzing:
-    name: ClusterFuzzLite
+    name: Fuzz Vendor Response Parsers
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        sanitizer: [address]
 
     steps:
       - name: Harden the runner
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25  # v2.22.1
         with:
           egress-policy: audit
 
       - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - name: Build Fuzzers
-        id: build
-        uses: google/clusterfuzzlite/actions/build_fuzzers@52ecc61cb587ee99c26825a112a21abf19c7448c # main
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884  # v10.3.0
         with:
-          language: python
-          sanitizer: ${{  matrix.sanitizer  }}
+          enable-cache: true
 
-      - name: Run Fuzzers
-        id: run
-        uses: google/clusterfuzzlite/actions/run_fuzzers@52ecc61cb587ee99c26825a112a21abf19c7448c # main
-        with:
-          github-token: ${{  secrets.GITHUB_TOKEN  }}
-          fuzz-seconds: 600
-          mode: 'code-change'
-          sanitizer: ${{  matrix.sanitizer  }}
-          output-sarif: true
-
-      - name: Upload SARIF as artifact
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: fuzzing-sarif-${{  matrix.sanitizer  }}
-          path: results.sarif
-          retention-days: 30
-          if-no-files-found: ignore
-
-      - name: Upload Crash Artifacts
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: fuzzing-crashes-${{  matrix.sanitizer  }}
-          path: build/out/
-          retention-days: 7
-
-      - name: Fuzzing Summary
-        if: always()
+      - name: Fuzz
+        env:
+          FUZZ_SECONDS: ${{ github.event_name == 'pull_request' && '120' || '900' }}
         run: |
-          echo "## Fuzzing Results" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "- **Sanitizer**: ${{  matrix.sanitizer  }}" >> $GITHUB_STEP_SUMMARY
-          echo "- **Duration**: 600 seconds" >> $GITHUB_STEP_SUMMARY
-          echo "- **Build Status**: ${{  steps.build.outcome  }}" >> $GITHUB_STEP_SUMMARY
-          echo "- **Run Status**: ${{  steps.run.outcome  }}" >> $GITHUB_STEP_SUMMARY
+          mkdir -p fuzz-crashes
+          uv run --python 3.12 --frozen --all-extras --with atheris==3.1.0 \
+            python fuzz/fuzz_vendor_response.py \
+            -max_total_time="$FUZZ_SECONDS" -timeout=30 \
+            -artifact_prefix=fuzz-crashes/
+
+      - name: Upload the input that crashed
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: fuzz-crashes
+          path: fuzz-crashes/
+          retention-days: 7
+          if-no-files-found: ignore

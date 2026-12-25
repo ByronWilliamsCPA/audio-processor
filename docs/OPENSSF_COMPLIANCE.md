@@ -21,7 +21,7 @@ This template implements the following security controls:
 
 - ✅ Signed releases with Sigstore/Cosign
 - ✅ SLSA Level 3 provenance attestations
-- ✅ Continuous fuzzing with ClusterFuzzLite
+- ✅ Continuous fuzzing with Atheris
 - ✅ Branch protection with scoped permissions
 - ✅ Automated dependency updates
 - ✅ Multi-tool security scanning (Bandit, pip-audit, Trivy)
@@ -91,32 +91,26 @@ slsa-verifier verify-artifact package.whl \
 
 ### 3. Continuous Fuzzing 🐛
 
-Automated fuzzing with [ClusterFuzzLite](https://google.github.io/clusterfuzzlite/) discovers security vulnerabilities.
+[Atheris](https://github.com/google/atheris) fuzzes the parsers of the vendor
+responses and the output files built from them.
 
 **What it provides:**
 
-- Discovery of crashes and hangs
-- Memory safety violations (via AddressSanitizer)
-- Edge case detection
-- Security vulnerability identification
+- Discovery of crashes and hangs on input no one wrote a test for
 
-**Workflow**: `.github/workflows/cifuzzy.yml`
-**Fuzz Harnesses**: `fuzz/` directory
+**Workflow**: `.github/workflows/cifuzzy.yml` (pull requests that touch the
+service, and weekly)
+**Fuzz Harness**: `fuzz/fuzz_vendor_response.py`
 
 **How to run locally**:
 
 ```bash
-# Install Atheris
-uv pip install atheris
-
-# Run input validation fuzzer (60 seconds)
-python fuzz/fuzz_input_validation.py -max_total_time=60
+uv run --frozen --all-extras --with atheris==3.1.0 \
+  python fuzz/fuzz_vendor_response.py -max_total_time=60
 ```
 
-**View fuzzing results**:
-
-- GitHub Security tab → Code scanning alerts
-- Workflow artifacts (crash samples)
+**View fuzzing results**: the workflow log, and the crashing input in the
+`fuzz-crashes` workflow artifact.
 
 ### 4. Branch Protection 🛡️
 
@@ -244,7 +238,7 @@ mutmut show
 | Branch-Protection | 10/10 | ✅ Setup script provided |
 | Token-Permissions | 10/10 | ✅ Scoped permissions |
 | SAST | 10/10 | ✅ Ruff + Bandit + BasedPyright |
-| Fuzzing | 10/10 | ✅ ClusterFuzzLite |
+| Fuzzing | not measured | ✅ Atheris |
 | Vulnerabilities | 9/10 | ✅ Safety + OSV-Scanner |
 | Dependency-Update | 10/10 | ✅ Renovate |
 | Pinned-Dependencies | 7/10 | ⚠️ UV lock file (acceptable) |
@@ -382,7 +376,7 @@ The template meets 44/46 passing-level criteria:
 
 ### Tools
 
-- [ClusterFuzzLite](https://google.github.io/clusterfuzzlite/)
+- [Atheris](https://github.com/google/atheris)
 - [Cosign](https://github.com/sigstore/cosign)
 - [Renovate](https://docs.renovatebot.com/)
 - [Safety](https://pyup.io/safety/)

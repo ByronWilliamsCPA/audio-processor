@@ -797,6 +797,29 @@ record, set `hide_input_in_errors=True` on the settings model, and add a test th
 
 ---
 
+### The fuzzing setup fuzzes nothing and cannot build
+
+- **Priority**: Medium
+- **Category**: CI/CD, Testing
+- **Discovered**: 2026-12-25
+
+**Issue**: The generated `fuzz/fuzz_input_validation.py` never imports the project, so it tests nothing.
+`.dockerignore` excludes `fuzz/`, which `.clusterfuzzlite/Dockerfile` copies, so the ClusterFuzzLite build fails.
+
+**Context**: The weekly fuzzing run failed at the build step.
+
+**Suggested Fix**: Do not generate a placeholder harness. Either leave fuzzing out until a project has a target, or
+generate a harness that imports the package and runs it with `uv run --with atheris`, which needs no container.
+
+**Affected Files**:
+
+- `{{cookiecutter.project_slug}}/fuzz/`
+- `{{cookiecutter.project_slug}}/.clusterfuzzlite/`
+- `{{cookiecutter.project_slug}}/.dockerignore`
+- `{{cookiecutter.project_slug}}/.github/workflows/cifuzzy.yml`
+
+---
+
 ## Submitting Feedback
 
 Once you've collected feedback, you can:
