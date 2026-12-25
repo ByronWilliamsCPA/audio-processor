@@ -23,6 +23,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - fix(security): defer CVE-2026-137940 (`pillow`, GHSA-rr9w-vmjp-9cg9): no patched release exists and the affected
   `ImageMath` code is unreachable here; documented in `docs/known-vulnerabilities.md` with a reassess-by of
   2027-02-23. The seven earlier OSV suppressions for `py` and `torch` are removed because none still applied
+- fix(security): uploads with a bad API key or an excess size are refused before the body is read. No CVE or advisory
+  ID has been assigned to this or the two entries below
+- fix(security): job records, logs, error bodies and startup errors no longer hold API keys, vendor error bodies or
+  server paths, and a non-ASCII API key header returns 401 instead of 500
+- fix(security): with authentication off, an arbitrary `X-API-Key` header no longer resets the rate limit
 
 ### Changed
 
@@ -32,6 +37,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Silent recordings fail the job and are never sent to the transcription vendor
 - Silence and clipping are measured differently: silence is judged against typical loud frames rather than the single
   peak, and clipped audio is rated fair at best
+- **BREAKING:** transcripts and raw vendor responses are kept under `ARTIFACT_DIR`, not in Redis. The API and the
+  worker must share that directory and `AUDIO_TEMP_DIR`
+- **BREAKING:** queued jobs are encoded as JSON instead of pickle. Drain the queue before upgrading
+- **BREAKING:** the `result` object of `/results` holds the transcription facts, quality and file names; the transcript
+  is downloaded from the artifact URLs
+- **BREAKING:** `DOMBuilder`, `TranscriptFormatter`, `ArtifactGenerator` and `DeepgramTranscriptionClient` are replaced
+  by `render_artifacts` and `audio_processor.asr`
+- **BREAKING:** the Docling document is in time order (10 minute headings, one group per speaker turn). Timing is in
+  `TrackSource`, and text items no longer carry custom fields
+- A job without a vendor key fails with `ASR_NOT_CONFIGURED` instead of completing without a transcript
+- The default Deepgram model is `nova-3`, the Deepgram model-training opt-out is on, and summaries are off unless
+  requested
+- A recording that is too short is refused with 422 (was 400)
+- Text transcripts have one line per speaker turn. Subtitles are cut into cues of at most 2 lines, 42 characters and
+  7 seconds
+- Worker concurrency is set by `WORKER_MAX_JOBS` (default 2), and the worker waits for running jobs when it is stopped
+- `docling-core` must be 2.70.0 or newer; `jinja2` is a new dependency of the `audio` extra
 
 ### Fixed
 
@@ -44,6 +66,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/results` returns the quality report instead of null
 - A recording with only a fraction of a second of sound is reported as mostly silent instead of being rated
   excellent
+- Jobs no longer report "completed" without a transcript, stay unfinished after a timeout, restart or lost worker, or
+  pay a second time for one recording after a worker stops or a setting changes
+- Long jobs no longer block the event loop or `/health`
+- Uploads, prepared audio and half-written output files are deleted when a job ends
+- Turning on INFO logging no longer makes uploads fail
+- Internal ids, millisecond values, confidence and links no longer leak into chunked text, and outputs are produced
+  when speaker labels are off or a speaker is unknown
+- Text in WebVTT is escaped, vendor text cannot break subtitle timing, and a vendor value that is out of range or
+  unreadable no longer fails the job
 
 ### Removed
 
@@ -60,6 +91,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not silently re-enable a job that cannot succeed.
 
 ### Added
+- A vendor-neutral speech-to-text layer for Deepgram Nova-3 and ElevenLabs Scribe over plain HTTP. Each vendor
+  response is saved before it is read and reused on a rerun; only errors that should not have been billed are retried,
+  and a call that started and saved nothing fails with `OUTCOME_UNKNOWN` instead of being sent again
+- `/process` accepts `provider` and `keyterms` (at most 20,000 characters of terms in all)
+- Every error response and failed job carries an `error_code`
+- `TranscriptMetadata.json` (schema 1.1) with the Docling document inside it, a self-contained accessible
+  `transcript.html`, and `review.json`, a list of passages to check within a listening budget
+- A machine-draft notice on every transcript a person reads
+- Settings are read from `.env`; environment variables take precedence
 - docs(planning): add the ASR lessons review, rewrite `docs/planning/PROJECT-PLAN.md` as the single live plan, and add ADR-005 to ADR-011; ADR-001 and ADR-002 are superseded, ADR-003 and ADR-004 are amended, and older plans and drafts are marked as superseded
 - CI: Claude Tier 0 baseline PR review caller (`.github/workflows/claude-baseline-review.yml`), a thin caller of the org reusable in `ByronWilliamsCPA/.github`. Part of the org-wide tiered-pr-review rollout.
 - Initial project setup and structure

@@ -74,10 +74,10 @@ when" is true on `main`.
 | --- | --- | --- |
 | [WP0](#wp0-green-main) | The checks needed to merge into `main` pass | Done (PR 93) |
 | [WP1](#wp1-plan-and-decisions) | This plan, the review and ADR-005 to ADR-011 | Done |
-| [WP2](#wp2-vendor-neutral-speech-to-text-layer) | Working calls to Deepgram and ElevenLabs | Not finished |
+| [WP2](#wp2-vendor-neutral-speech-to-text-layer) | Working calls to Deepgram and ElevenLabs | Done |
 | [WP3](#wp3-audio-preparation) | One correct audio file, low memory use | Done (PR 94): a four hour file peaks at about 134 MB |
-| [WP4](#wp4-transcript-outputs) | Readable and usable transcript files | Not finished |
-| [WP5](#wp5-job-reliability-and-storage) | Jobs that finish, fail clearly and are billed once | Not finished |
+| [WP4](#wp4-transcript-outputs) | Readable and usable transcript files | Done |
+| [WP5](#wp5-job-reliability-and-storage) | Jobs that finish, fail clearly and are billed once | Done |
 | [WP6](#wp6-deployable-image-compose-and-end-to-end-test) | An image and stack that start, and a test that proves it | Not finished |
 | [WP7](#wp7-pipeline-connection-command-line-and-cross-check) | Pipeline ids, callbacks, command line, cross-check | Not finished |
 | [WP8](#wp8-documentation-truth-pass) | Guides that match the code | Not finished |
@@ -108,7 +108,8 @@ Deepgram SDK and the Nova-2 default are removed.
 Done when:
 
 - One live call to each vendor has been made, and the tests read those recorded responses.
-- Every kind of failure sends exactly one request and returns its own error code.
+- Each attempt sends exactly one request, only failures that ADR-007 allows are tried again, and each kind of
+  failure returns its own error code.
 - The raw response is on disk before it is parsed, and a matching saved response is reused without a new call.
 - Length, cost, speakers and word count come from the real response.
 - A missing key fails the job, and so does a result with no speech.
@@ -216,7 +217,7 @@ Work continues on the default until you decide.
 | Question | What we do until then |
 | --- | --- |
 | May every recording go to an outside vendor? There is no local option. | All audio goes to the chosen vendor. |
-| Is it right to opt out of Deepgram keeping our audio? | Yes. WP2 will opt out; the service does not yet. Deepgram's changelog of 2026-03-05 says list prices for pay-as-you-go and growth plans do not change. |
+| Is it right to opt out of Deepgram keeping our audio? | Yes, and the service does. Deepgram's changelog of 2026-03-05 says list prices for pay-as-you-go and growth plans do not change. |
 | Who will check part of a real recording by hand, and which one? Without it we cannot measure accuracy. | No accuracy claims. |
 | How large may an upload be? The contract says 2 GB. | 500 MB. |
 | Which object storage: Google Cloud Storage, or something compatible with S3? | Files stay on a local disk volume. |
@@ -254,7 +255,7 @@ Smaller mismatches to settle at the same time:
 - the storage names (`source_gcs_uri`, `GCS_WRITE_ERROR`) assume one storage vendor;
 - the job states differ (`validating`, `conditioning` and `assembling` there, `preprocessing` and `postprocessing`
   here);
-- the contract turns summaries on by default; ADR-005 turns them off, which WP2 will do;
+- the contract turns summaries on by default; ADR-005 turns them off, and the service follows ADR-005;
 - the diagrams still show silence cutting and Nova-2.
 
 ## How we keep this honest
