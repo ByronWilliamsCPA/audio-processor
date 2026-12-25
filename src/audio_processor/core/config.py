@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 import platformdirs
 from pydantic import Field, SecretStr, field_validator, model_validator
@@ -276,6 +277,40 @@ class Settings(BaseSettings):
         """
         if isinstance(value, str) and not value.strip():
             return None
+        return value
+
+    @field_validator("redis_url")
+    @classmethod
+    def _check_redis_url(cls, value: str) -> str:
+        """Refuse a URL that would later fail with the password in the message.
+
+        Args:
+            value (str): Configured Redis URL.
+
+        Returns:
+            str: The value unchanged.
+
+        Raises:
+            ValueError: If the URL cannot be split as written.
+        """
+        # #CRITICAL: security: an unencoded "/", "#", "?" or "[" in a password
+        # splits the URL in the wrong place, and the queue library's error then
+        # quotes a piece of the password as a port or database number.
+        # #VERIFY: tests/unit/test_config_errors.py.
+        try:
+            parts = urlsplit(value)
+            split_wrong = False
+            if parts.scheme != "unix":
+                _ = parts.port, int(parts.path.lstrip("/") or 0)
+                split_wrong = "@" in parts.query + parts.fragment
+        except ValueError:
+            split_wrong = True
+        if split_wrong:
+            msg = (
+                "REDIS_URL cannot be read; percent-encode reserved characters "
+                "such as # ? / [ in the password"
+            )
+            raise ValueError(msg)
         return value
 
     @property
