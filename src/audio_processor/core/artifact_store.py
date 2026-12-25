@@ -84,6 +84,23 @@ class ArtifactStore:
         """
         return self.job_dir(job_id) / "raw"
 
+    def make_job_dir(self, job_id: str) -> Path:
+        """Create the folder of a job, for its owner only.
+
+        Call this before anything is saved below it: a folder made on the way to
+        a file further down gets the default permissions.
+
+        Args:
+            job_id (str): Job identifier.
+
+        Returns:
+            Path: The folder.
+        """
+        directory = self.job_dir(job_id)
+        self._root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        directory.mkdir(mode=0o700, exist_ok=True)
+        return directory
+
     def write(self, job_id: str, artifacts: Mapping[str, str]) -> tuple[str, ...]:
         """Write the output files of a job, each one whole or not at all.
 
@@ -102,9 +119,7 @@ class ArtifactStore:
         if unknown:
             msg = f"Not artifact names: {', '.join(unknown)}"
             raise ValueError(msg)
-        directory = self.job_dir(job_id)
-        self._root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        directory.mkdir(mode=0o700, exist_ok=True)
+        directory = self.make_job_dir(job_id)
         for name, content in artifacts.items():
             write_atomic(directory / name, content.encode("utf-8"))
         return tuple(artifacts)

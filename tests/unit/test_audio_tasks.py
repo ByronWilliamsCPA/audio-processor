@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import stat
 import threading
 import uuid
 from datetime import UTC, datetime
@@ -236,6 +237,21 @@ async def test_a_job_completes_with_real_facts_and_files(
     assert job.left_over() == []
     # Transcripts live on disk, so the record stays small.
     assert len(json.dumps(record)) < 10_000
+
+
+async def test_the_transcript_folders_are_for_their_owner_only(
+    job: Job, converter: Converter
+) -> None:
+    await job.submit()
+
+    await job.run()
+
+    folder = job.artifacts()
+    modes = {
+        path.name: stat.S_IMODE(path.stat().st_mode)
+        for path in (folder.parent, folder, folder / "raw")
+    }
+    assert modes == {"artifacts": 0o700, job.id: 0o700, "raw": 0o700}
 
 
 async def test_silent_audio_is_never_sent_to_the_vendor(

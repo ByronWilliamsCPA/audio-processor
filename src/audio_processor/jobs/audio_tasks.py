@@ -226,6 +226,9 @@ class _Attempt:
             keyterms=options.keyterms,
         )
         artifacts = ArtifactStore(Path(settings.artifact_dir))
+        # Before the vendor's response is saved below it: the folders hold the
+        # transcript, so they are made for their owner only.
+        _ = artifacts.make_job_dir(self.job_id)
         await self._move(JobStatus.TRANSCRIBING, 40, "Transcribing")
         outcome = await self._stage(
             partial(
