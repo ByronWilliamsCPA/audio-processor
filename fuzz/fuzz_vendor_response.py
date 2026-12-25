@@ -59,6 +59,10 @@ _WORDS = [
 ]
 _LANGUAGES = ["en", "en-US", "multi", "de", "ja", "auto"]
 _EXPECTED_CODES = {ErrorCode.TRANSCRIPT_PARSE_ERROR, ErrorCode.NO_SPEECH}
+# Long inputs from the start. libFuzzer's default begins with a few bytes, which
+# is too little to build a response with words in it. An option given on the
+# command line comes later and therefore wins.
+_OPTIONS = ["-len_control=0", "-max_len=4096"]
 
 
 def _junk(fdp: atheris.FuzzedDataProvider, depth: int = 0) -> object:
@@ -80,9 +84,18 @@ def _junk(fdp: atheris.FuzzedDataProvider, depth: int = 0) -> object:
     return makers[fdp.ConsumeIntInRange(0, len(makers) - 1)]()
 
 
+def _rarely(fdp: atheris.FuzzedDataProvider, chances: int) -> bool:
+    """Say yes about once in ``chances`` times.
+
+    A used-up input gives the low end of every range, so the rare choice sits
+    at the high end. Short inputs then still build a well-formed response.
+    """
+    return fdp.ConsumeIntInRange(1, chances) == chances
+
+
 def _maybe(fdp: atheris.FuzzedDataProvider, value: object) -> object:
     """Keep the expected value, or now and then replace it."""
-    return _junk(fdp) if fdp.ConsumeIntInRange(0, 15) == 0 else value
+    return _junk(fdp) if _rarely(fdp, 16) else value
 
 
 def _text(fdp: atheris.FuzzedDataProvider) -> str:
@@ -168,7 +181,7 @@ _BUILDERS = {"deepgram": _deepgram, "elevenlabs": _elevenlabs}
 def _parse(
     fdp: atheris.FuzzedDataProvider, vendor: str, request: ASRRequest
 ) -> TranscriptionResult:
-    if fdp.ConsumeIntInRange(0, 15) == 0:
+    if _rarely(fdp, 16):
         body = fdp.ConsumeBytes(400)
     else:
         body = json.dumps(_BUILDERS[vendor](fdp)).encode()
@@ -200,9 +213,7 @@ def test_one_input(data: bytes) -> None:
     try:
         result = _parse(fdp, vendor, request)
         other = "elevenlabs" if vendor == "deepgram" else "deepgram"
-        second = (
-            _parse(fdp, other, request) if fdp.ConsumeIntInRange(0, 7) == 0 else None
-        )
+        second = _parse(fdp, other, request) if _rarely(fdp, 8) else None
         artifacts = render_artifacts(
             result,
             ArtifactContext(
@@ -229,7 +240,7 @@ def main() -> None:
     structlog.configure(
         wrapper_class=structlog.make_filtering_bound_logger(logging.CRITICAL)
     )
-    atheris.Setup(sys.argv, test_one_input)
+    atheris.Setup([sys.argv[0], *_OPTIONS, *sys.argv[1:]], test_one_input)
     atheris.Fuzz()
 
 
