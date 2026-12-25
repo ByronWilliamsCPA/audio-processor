@@ -1,181 +1,155 @@
-# Docker Compose configuration for Audio Processor
-# Development environment with FastAPI app, Redis queue, and ARQ worker
+# Development stack: API, ARQ worker and Redis, with the source tree mounted.
+#
+#   cp .env.example .env     # then set DEEPGRAM_API_KEY or ELEVENLABS_API_KEY
+#   docker compose up -d --build --wait
+#   docker compose logs -f app worker
+#   docker compose down      # add -v to delete jobs and transcripts too
+#
+# The API is on http://127.0.0.1:8000. Production uses docker-compose.prod.yml,
+# which is complete on its own. scripts/compose_e2e.py runs a job through this
+# stack against a fake vendor.
+
+name: audio-processor
+
+# What the API and the worker are configured with. A setting with no value is
+# passed through from the shell or .env, and is otherwise left unset, so that the
+# default in core/config.py applies. tests/unit/test_deployment_config.py
+# requires every setting to be listed here.
+x-service-environment: &service-environment
+  # General
+  ENVIRONMENT: ${ENVIRONMENT:-development}
+  LOG_LEVEL:
+  JSON_LOGS:
+  INCLUDE_TIMESTAMP:
+  # Speech-to-text
+  ASR_PROVIDER:
+  ASR_LANGUAGE:
+  ASR_KEYTERMS:
+  ASR_TIMEOUT_SECONDS:
+  ASR_MAX_ATTEMPTS:
+  DEEPGRAM_API_KEY:
+  DEEPGRAM_BASE_URL:
+  DEEPGRAM_MODEL:
+  DEEPGRAM_MIP_OPT_OUT:
+  ELEVENLABS_API_KEY:
+  ELEVENLABS_BASE_URL:
+  ELEVENLABS_MODEL:
+  # Files. Both directories are volumes that the API and the worker share.
+  ARTIFACT_DIR: /app/artifacts
+  AUDIO_TEMP_DIR: /app/temp
+  REVIEW_BUDGET_MINUTES:
+  # Audio limits and quality
+  AUDIO_MAX_FILE_SIZE_MB:
+  AUDIO_MAX_DURATION_HOURS:
+  AUDIO_TARGET_SAMPLE_RATE:
+  AUDIO_TARGET_CHANNELS:
+  QUALITY_SNR_EXCELLENT_DB:
+  QUALITY_SNR_GOOD_DB:
+  QUALITY_SNR_FAIR_DB:
+  QUALITY_MAX_SILENCE_RATIO:
+  QUALITY_MAX_CLIPPING_RATIO:
+  # Queue and jobs. Without the Redis store and enqueueing, uploads are accepted
+  # and never processed.
+  REDIS_URL: redis://redis:6379/0
+  JOB_STORE_BACKEND: redis
+  ENQUEUE_ENABLED: "true"
+  JOB_MAX_RETRIES:
+  JOB_TIMEOUT_SECONDS:
+  JOB_RESULT_TTL_SECONDS:
+  WORKER_MAX_JOBS:
+  # API security
+  AUTH_REQUIRED:
+  API_KEYS:
+  RATE_LIMIT_ENABLED:
+  RATE_LIMIT_REQUESTS:
+  RATE_LIMIT_WINDOW_SECONDS:
+
+x-app: &app
+  image: audio_processor:${VERSION:-latest}
+  build:
+    context: .
+    target: runtime
+    args:
+      BUILD_ENV: development
+  environment: *service-environment
+  depends_on:
+    redis:
+      condition: service_healthy
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
 
 services:
-  # =============================================================================
-  # Application Service (FastAPI API Server)
-  # =============================================================================
   app:
-    build:
-      context: .
-      dockerfile: Dockerfile
-      target: runtime
-      args:
-        BUILD_ENV: ${ENVIRONMENT:-development}
-    image: audio_processor:${VERSION:-latest}
-    container_name: audio_processor-app
-    command: ["uvicorn", "audio_processor.api:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
-    environment:
-      # Core settings
-      ENVIRONMENT: ${ENVIRONMENT:-development}
-      LOG_LEVEL: ${LOG_LEVEL:-INFO}
-      JSON_LOGS: ${JSON_LOGS:-false}
-
-      # Redis connection
-      REDIS_URL: redis://redis:6379/0
-
-      # Deepgram API (required for transcription)
-      DEEPGRAM_API_KEY: ${DEEPGRAM_API_KEY:-}
-      DEEPGRAM_MODEL: ${DEEPGRAM_MODEL:-nova-2}
-      DEEPGRAM_DIARIZE: ${DEEPGRAM_DIARIZE:-true}
-      DEEPGRAM_SMART_FORMAT: ${DEEPGRAM_SMART_FORMAT:-true}
-      DEEPGRAM_SUMMARIZE: ${DEEPGRAM_SUMMARIZE:-true}
-
-      # Sentry (error tracking - optional)
-      SENTRY_DSN: ${SENTRY_DSN:-}
-      SENTRY_ENVIRONMENT: ${ENVIRONMENT:-development}
-
-    volumes:
-      # Development: Mount source code for hot reload
-      - ./src:/app/src:ro
-      - ./tests:/app/tests:ro
-      # Temporary audio files for processing
-      - audio-temp:/app/temp
-
+    <<: *app
+    command:
+      - uvicorn
+      - audio_processor.api:app
+      - --host=0.0.0.0
+      - --port=8000
+      - --reload
+      - --reload-dir=/app/src
     ports:
-      - "${APP_PORT:-8000}:8000"
-
-    depends_on:
-      redis:
-        condition: service_healthy
-
+      # Loopback only: authentication is off by default in development.
+      - "${APP_BIND_ADDRESS:-127.0.0.1}:${APP_PORT:-8000}:8000"
+    volumes:
+      - ./src:/app/src:ro
+      - audio-temp:/app/temp
+      - artifacts:/app/artifacts
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
-      interval: 30s
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=5)"
+      interval: 10s
       timeout: 10s
-      retries: 3
-      start_period: 10s
+      retries: 5
+      start_period: 30s
 
-    restart: unless-stopped
+  worker:
+    <<: *app
+    command: ["arq", "audio_processor.jobs.worker.WorkerSettings"]
+    volumes:
+      - ./src:/app/src:ro
+      - audio-temp:/app/temp
+      - artifacts:/app/artifacts
+    # SIGTERM lets running jobs finish, so that a paid vendor call is not thrown
+    # away. The wait must outlast the job time budget.
+    stop_grace_period: ${JOB_TIMEOUT_SECONDS:-1800}s1m
+    healthcheck:
+      # The key ARQ refreshes while the worker runs. "arq --check" reads the same
+      # key, but imports the whole pipeline every time.
+      test:
+        - CMD
+        - python
+        - -c
+        - "import os, sys, redis; r = redis.Redis.from_url(os.environ['REDIS_URL'], socket_timeout=5); sys.exit(not r.exists('arq:queue:health-check'))"
+      interval: 10s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
 
-    networks:
-      - audio_processor-network
-
-  # =============================================================================
-  # Redis Service (Job Queue + Caching)
-  # =============================================================================
   redis:
-    # CAND-007: Pin by SHA for reproducible builds.
-    # Run: docker inspect redis:7-alpine --format '{{index .RepoDigests 0}}'
-    # then replace with: image: redis@sha256:<digest>  # redis:7-alpine
-    image: redis:7-alpine
-    container_name: audio_processor-redis
-    command: redis-server --appendonly yes
-
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    command: ["redis-server", "--appendonly", "yes"]
     volumes:
       - redis-data:/data
-
     ports:
-      - "${REDIS_PORT:-6379}:6379"
-
+      # Loopback only: this Redis has no password.
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 10s
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 5s
       timeout: 3s
-      retries: 5
-
+      retries: 10
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
 
-    networks:
-      - audio_processor-network
-
-  # =============================================================================
-  # ARQ Worker Service (Background Job Processing)
-  # =============================================================================
-  worker:
-    build:
-      context: .
-      dockerfile: Dockerfile
-      target: runtime
-      args:
-        BUILD_ENV: ${ENVIRONMENT:-development}
-    image: audio_processor:${VERSION:-latest}
-    container_name: audio_processor-worker
-    command: ["arq", "audio_processor.jobs.worker.WorkerSettings"]
-    environment:
-      # Core settings
-      ENVIRONMENT: ${ENVIRONMENT:-development}
-      LOG_LEVEL: ${LOG_LEVEL:-INFO}
-      JSON_LOGS: ${JSON_LOGS:-false}
-
-      # Redis connection
-      REDIS_URL: redis://redis:6379/0
-
-      # Deepgram API (required for transcription)
-      DEEPGRAM_API_KEY: ${DEEPGRAM_API_KEY:-}
-      DEEPGRAM_MODEL: ${DEEPGRAM_MODEL:-nova-2}
-      DEEPGRAM_DIARIZE: ${DEEPGRAM_DIARIZE:-true}
-      DEEPGRAM_SMART_FORMAT: ${DEEPGRAM_SMART_FORMAT:-true}
-      DEEPGRAM_SUMMARIZE: ${DEEPGRAM_SUMMARIZE:-true}
-
-      # Sentry (error tracking - optional)
-      SENTRY_DSN: ${SENTRY_DSN:-}
-      SENTRY_ENVIRONMENT: ${ENVIRONMENT:-development}
-
-    volumes:
-      # Development: Mount source code for hot reload
-      - ./src:/app/src:ro
-      # Temporary audio files for processing (shared with app)
-      - audio-temp:/app/temp
-
-    depends_on:
-      redis:
-        condition: service_healthy
-
-    restart: unless-stopped
-
-    networks:
-      - audio_processor-network
-
-# =============================================================================
-# Volumes (Persistent Storage)
-# =============================================================================
 volumes:
   redis-data:
-    driver: local
   audio-temp:
-    driver: local
-
-# =============================================================================
-# Networks
-# =============================================================================
-networks:
-  audio_processor-network:
-    driver: bridge
-    ipam:
-      config:
-        - subnet: 172.25.0.0/16
-
-# =============================================================================
-# Usage Instructions
-# =============================================================================
-# Development:
-#   docker-compose up -d
-#   docker-compose logs -f app
-#   docker-compose logs -f worker
-#   docker-compose exec app bash
-#
-# Rebuild after dependency changes:
-#   docker-compose up -d --build
-#
-# View all logs:
-#   docker-compose logs -f
-#
-# Scale workers:
-#   docker-compose up -d --scale worker=3
-#
-# Stop services:
-#   docker-compose down
-#
-# Clean up (including volumes):
-#   docker-compose down -v
+  artifacts:
