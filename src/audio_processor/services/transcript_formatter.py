@@ -8,6 +8,7 @@ bytes.
 
 from __future__ import annotations
 
+import heapq
 import html
 import json
 import math
@@ -204,7 +205,8 @@ def _split_long(piece: Piece) -> list[_Token]:
         _Token(
             piece.text[i : i + CUE_MAX_CHARS],
             piece.start + span * i / size,
-            piece.start + span * min(i + CUE_MAX_CHARS, size) / size,
+            # Counted back from the end, so that a whole token keeps its time.
+            piece.end - span * max(size - i - CUE_MAX_CHARS, 0) / size,
             piece.joined or i > 0,
         )
         for i in range(0, size, CUE_MAX_CHARS)
@@ -240,48 +242,54 @@ def _breaks_before(
     )
 
 
-def _turn_cues(turn: Turn, speaker: str | None, *, show_speaker: bool) -> list[Cue]:
-    """Cut one turn into cues.
+def _turn_tokens(turn: Turn) -> list[_Token]:
+    """Split one turn into words that each fit a cue line.
 
     Args:
         turn (Turn): The turn.
-        speaker (str | None): Its speaker label.
-        show_speaker (bool): Whether the first cue names the speaker.
 
     Returns:
-        list[Cue]: Cues in time order.
+        list[_Token]: Words in reading order.
     """
-    words = [
+    return [
         part
         for utterance in turn.utterances
         for piece in utterance_pieces(utterance)
         for part in _split_long(piece)
     ]
+
+
+def _next_cue(
+    words: Sequence[_Token], first: int, speaker: str | None, *, show_speaker: bool
+) -> tuple[Cue, int]:
+    """Cut the cue that starts at one word of a turn.
+
+    Args:
+        words (Sequence[_Token]): Words of the turn.
+        first (int): Position of the cue's first word.
+        speaker (str | None): The turn's speaker label.
+        show_speaker (bool): Whether the cue names the speaker.
+
+    Returns:
+        tuple[Cue, int]: The cue and the position of the next one's first word.
+    """
     prefix: tuple[_Token, ...] = ()
     if show_speaker and speaker:
         prefix = (_Token(f"{speaker}:"[:CUE_MAX_CHARS], 0.0, 0.0, joined=False),)
-    cues: list[Cue] = []
-    current: list[_Token] = []
-
-    def close() -> None:
-        start = current[0].start
-        end = min(max(w.end for w in current), start + CUE_MAX_SECONDS)
-        # The first word of a cue follows the label, if any, after a space.
-        words = [current[0]._replace(joined=False), *current[1:]]
-        lines = _wrap([*prefix, *words])
-        # A long label beside a long word can need a third line; drop the label.
-        if len(lines) > CUE_MAX_LINES:
-            lines = _wrap(words)
-        cues.append(Cue(start, max(end, start), lines, speaker))
-
-    for word in words:
-        if current and _breaks_before(current, word, prefix):
-            close()
-            current, prefix = [], ()
-        current.append(word)
-    if current:
-        close()
-    return cues
+    current = [words[first]]
+    stop = first + 1
+    while stop < len(words) and not _breaks_before(current, words[stop], prefix):
+        current.append(words[stop])
+        stop += 1
+    start = current[0].start
+    end = min(max(w.end for w in current), start + CUE_MAX_SECONDS)
+    # The first word of a cue follows the label, if any, after a space.
+    shown = [current[0]._replace(joined=False), *current[1:]]
+    lines = _wrap([*prefix, *shown])
+    # A long label beside a long word can need a third line; drop the label.
+    if len(lines) > CUE_MAX_LINES:
+        lines = _wrap(shown)
+    return Cue(start, max(end, start), lines, speaker), stop
 
 
 def _timed(cues: list[Cue], duration: float) -> list[Cue]:
@@ -297,7 +305,9 @@ def _timed(cues: list[Cue], duration: float) -> list[Cue]:
     Returns:
         list[Cue]: Cues in time order, each ending after it starts.
     """
-    ordered = sorted(cues, key=lambda c: (c.start, c.end))
+    # A stable sort: cues that start together keep the order they were cut in,
+    # which is the order their speaker names assume.
+    ordered = sorted(cues, key=lambda c: c.start)
     timed: list[Cue] = []
     for index, cue in enumerate(ordered):
         following = ordered[index + 1].start if index + 1 < len(ordered) else duration
@@ -312,8 +322,10 @@ def build_cues(
 ) -> list[Cue]:
     """Cut the turns into subtitle cues.
 
-    A speaker is named in the text when the speaker changes. Sounds are their
-    own cues and do not count as a change.
+    Cues are cut in the order they are shown, not turn by turn, so that the
+    speaker is named whenever the voice on screen changes, also when people
+    talk over each other. Sounds are their own cues and do not count as a
+    change.
 
     Args:
         turns (Sequence[Turn]): Turns in time order.
@@ -323,15 +335,29 @@ def build_cues(
     Returns:
         list[Cue]: Cues in time order.
     """
+    words = [_turn_tokens(turn) for turn in turns]
+    # The next uncut word of every turn: (its start, turn, position).
+    waiting = [
+        (tokens[0].start, turn, 0) for turn, tokens in enumerate(words) if tokens
+    ]
+    heapq.heapify(waiting)
     cues: list[Cue] = []
     previous: str | None = None
-    for turn in turns:
-        if turn.kind is UtteranceKind.AUDIO_EVENT:
-            cues += _turn_cues(turn, None, show_speaker=False)
-            continue
-        speaker = labels.for_speaker(turn.speaker)
-        cues += _turn_cues(turn, speaker, show_speaker=speaker != previous)
-        previous = speaker
+    while waiting:
+        _, turn, first = heapq.heappop(waiting)
+        sound = turns[turn].kind is UtteranceKind.AUDIO_EVENT
+        speaker = None if sound else labels.for_speaker(turns[turn].speaker)
+        cue, stop = _next_cue(
+            words[turn],
+            first,
+            speaker,
+            show_speaker=not sound and speaker != previous,
+        )
+        cues.append(cue)
+        if not sound:
+            previous = speaker
+        if stop < len(words[turn]):
+            heapq.heappush(waiting, (words[turn][stop].start, turn, stop))
     return _timed(cues, duration)
 
 

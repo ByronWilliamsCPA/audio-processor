@@ -381,3 +381,43 @@ def test_the_parts_of_a_very_long_token_follow_each_other(timed):
     assert len(set(starts)) == len(starts) > 5
     assert starts == sorted(starts)
     assert starts[-1] > 30
+
+
+def speakers_read_from(srt: str) -> list[tuple[str, str]]:
+    """Each word with the speaker a reader of the subtitles would give it."""
+    said: list[tuple[str, str]] = []
+    speaker = ""
+    for _, _, lines in srt_cues(srt)[1:]:
+        text = " ".join(lines)
+        name = re.match(r"(Speaker \d): (.*)", text)
+        if name:
+            speaker, text = name.group(1), name.group(2)
+        said += [(speaker, word) for word in text.split()]
+    return said
+
+
+@pytest.mark.parametrize(
+    "others",
+    [
+        [(1.0, 1.5)],
+        [(1.0, 1.5), (30.0, 31.0)],
+        [(1.0, 19.0)],
+        [(0.0, 20.0)],
+    ],
+    ids=["interjection", "then-again", "long-overlap", "same-start"],
+)
+def test_overlapping_speech_is_never_read_as_the_other_speaker(others):
+    first = " ".join(f"a{i}" for i in range(60))
+    utterances = [make_utterance(1, first, 0.0, 20.0)]
+    for number, (start, end) in enumerate(others, 2):
+        words = " ".join(f"b{number}-{i}" for i in range(int(3 * (end - start))))
+        utterances.append(
+            make_utterance(number, words, start, end, speaker="speaker_1")
+        )
+
+    srt = render_artifacts(make_result(*utterances), make_context())["transcript.srt"]
+
+    said = speakers_read_from(srt)
+    expected = {"a": "Speaker 1", "b": "Speaker 2"}
+    assert [w for w in said if expected[w[1][0]] != w[0]] == []
+    assert len(said) == sum(len(u.words) for u in utterances)
