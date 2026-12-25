@@ -11,6 +11,7 @@ from decimal import Decimal
 
 import pytest
 
+from audio_processor.asr import raw_store
 from audio_processor.asr.base import RawTranscription
 from audio_processor.asr.raw_store import (
     DamagedResponseError,
@@ -99,11 +100,20 @@ def test_nothing_saved(store):
     assert not store.directory.exists()
 
 
-def test_a_response_without_its_sidecar_does_not_count(store):
-    # The state a crash between the two writes leaves behind.
-    store.save(RAW)
-    sidecar_of(store).unlink()
+def test_a_save_interrupted_between_the_two_writes(store, monkeypatch):
+    write = raw_store._write_atomic
 
+    def write_response_only(path, data):
+        if path.name.endswith(".meta.json"):
+            raise KeyboardInterrupt
+        write(path, data)
+
+    monkeypatch.setattr(raw_store, "_write_atomic", write_response_only)
+
+    with pytest.raises(KeyboardInterrupt):
+        store.save(RAW)
+
+    assert store.response_path("elevenlabs", KEY).read_bytes() == RAW.body
     assert store.load("elevenlabs", KEY) is None
 
 
