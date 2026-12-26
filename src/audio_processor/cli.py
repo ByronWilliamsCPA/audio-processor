@@ -4,6 +4,7 @@
 and ``config`` demonstrate Click with structured logging.
 """
 
+import math
 import sys
 import traceback
 from dataclasses import dataclass
@@ -37,8 +38,9 @@ the environment or .env, as for the service. Exit status 3 means the transcript
 was written but the cross-check could not be done.
 """
 _AFTER_UNKNOWN: Final = (
-    "See raw/ in the output directory. Deleting its *.call-started.json file "
-    "allows one more call, which may be billed again."
+    "See raw/ in the output directory. Deleting the vendor's *.call-started.json "
+    "file, or its *.response.json and *.meta.json if the saved response is "
+    "damaged, allows one more call, which may be billed again."
 )
 
 
@@ -152,6 +154,17 @@ def _refuse(code: str, message: str, *hints: str) -> NoReturn:
     for hint in hints:
         click.echo(hint, err=True)
     sys.exit(1)
+
+
+def _say_waiting(seconds: float) -> None:
+    """Explain why the command has not ended yet.
+
+    Args:
+        seconds (float): The most it may still wait.
+    """
+    wait = math.ceil(seconds)
+    click.echo(f"Waiting up to {wait} s for the second vendor's answer.", err=True)
+    click.echo("It may be billed already, and stopping now loses it.", err=True)
 
 
 def _sent(reused: bool | None, requests: int | None) -> str:
@@ -277,7 +290,7 @@ def process(
             summarize=summary,
             cross_check=cross_check,
         )
-        result = process_file(file, output_dir, options)
+        result = process_file(file, output_dir, options, on_wait=_say_waiting)
     except ProjectBaseError as exc:
         code, message = describe_failure(exc, stage="processing")
         hints = [_AFTER_UNKNOWN] if code is ErrorCode.OUTCOME_UNKNOWN else []

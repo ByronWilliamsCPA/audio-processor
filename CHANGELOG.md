@@ -78,6 +78,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `audio_processor process --cross-check` no longer cuts off a second vendor that answers after its share of the time.
+  The request listens until the job's time limit, so the answer is saved for a rerun. The command says that it is
+  waiting and then whether the answer was saved, and waits also when a file cannot be written
 - The test suite runs on Windows again. It had assumed POSIX file modes. On Windows, files that an abandoned vendor
   call still has open are removed by the periodic sweep and not at once
 - Audio tracks that start late, have gaps or change format part way through no longer shift timestamps
