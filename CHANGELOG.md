@@ -78,6 +78,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A cross-check refused with a retryable status when no time is left to ask again reports the vendor's refusal, not
+  that the vendor did not answer
 - Stopping `audio_processor process` with Ctrl-C while it writes its files no longer waits for a late second answer
   first
 - `audio_processor process --cross-check` no longer cuts off a second vendor that answers after its share of the time.

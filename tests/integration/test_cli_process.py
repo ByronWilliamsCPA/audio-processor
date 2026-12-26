@@ -354,6 +354,8 @@ def test_no_request_is_sent_after_the_second_vendor_was_given_up_on(
     result = _process(speech, out, "--cross-check")
 
     assert result.exit_code == 3, result.output
+    # The refusal is what happened, not silence.
+    assert "Cross-check not done [ASR_ERROR]: ElevenLabs returned" in result.stderr
     assert _vendors(vendor) == ["deepgram", "elevenlabs"]
     assert not (out / "raw" / "elevenlabs.call-started.json").exists()
 

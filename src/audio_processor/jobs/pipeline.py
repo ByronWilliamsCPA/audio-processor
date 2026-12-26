@@ -345,7 +345,11 @@ def run_cross_check(
             stop=stop,
             hear_until=hear_until,
         )
-    except JobTimeoutError:
+    except JobTimeoutError as stopped:
+        # A refusal that left no time to ask again is reported as itself.
+        if isinstance(refusal := stopped.__cause__, TranscriptionError):
+            code, message = describe_failure(refusal, stage="transcribing")
+            return failed_cross_check(vendor, code, message)
         return failed_cross_check(vendor, ErrorCode.ASR_TIMEOUT, CROSS_CHECK_TIMED_OUT)
     except Exception as exc:  # noqa: BLE001 - the first transcript must survive
         code, message = describe_failure(exc, stage="transcribing")
