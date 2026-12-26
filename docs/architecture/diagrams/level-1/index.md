@@ -95,7 +95,7 @@ vendor responses or receive callbacks.
 | Audio preparation and quality check | Seen working on generated test files |
 | Queue, worker, retries, job records | Seen working with stand-ins |
 | Vendor calls | Seen with stand-ins, and with both vendors on a synthetic one-minute clip only |
-| Transcript files, Docling document, `TranscriptMetadata.json` | Written from recorded responses. Unify has not read them |
+| Transcript files, Docling document, `TranscriptMetadata.json` | Written from recorded and live responses. Unify has not read them |
 | Status callbacks | Seen with a local receiver. Ingest has not received one |
 | Command line, cross-check | Seen working with stand-ins, and once with both vendors on the synthetic clip |
 | Docker image and compose stacks | Not run while this page was written |

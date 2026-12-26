@@ -65,7 +65,9 @@ type. FFmpeg and `ffprobe` may open local files only, in a fixed list of
 containers, so a playlist that names other files is refused. Both are started
 from an argument list, never through a shell. Uploads over the size or length
 limit are refused. Temporary files are removed when a job ends, and the worker
-removes leftovers. The command line reads whatever path its user names.
+removes what jobs left behind. It does not remove the command line's `cli-*`
+folders in `AUDIO_TEMP_DIR`, which can keep the prepared audio if the command is
+killed. The command line reads whatever path its user names.
 
 ### Dependency CVEs
 

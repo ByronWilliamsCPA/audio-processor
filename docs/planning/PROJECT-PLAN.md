@@ -29,8 +29,8 @@ search. It sends the audio to an outside speech-to-text service, then writes the
 **When this plan was written there was no record of it producing a real transcript.** The call to the speech-to-text
 vendor used a function that did not exist, and the tests replaced that function with a fake. The review explains how this
 went unseen. The call has since been rewritten. Both vendors have now answered real calls for a synthetic one-minute clip
-([ADR-005](./adr/adr-005-asr-provider-strategy.md)). No real meeting has been transcribed, so goal 1 is met for that clip
-only.
+([ADR-005](./adr/adr-005-asr-provider-strategy.md)), and the files were written. Speaker labels were wrong with both
+vendors and no real meeting has been transcribed, so goal 1 is not yet met.
 
 ## Goals
 
@@ -81,8 +81,8 @@ when" is true on `main`.
 | [WP4](#wp4-transcript-outputs) | Readable and usable transcript files | Done |
 | [WP5](#wp5-job-reliability-and-storage) | Jobs that finish, fail clearly and are billed once | Done |
 | [WP6](#wp6-deployable-image-compose-and-end-to-end-test) | An image and stack that start, and a test that proves it | Done |
-| [WP7](#wp7-pipeline-connection-command-line-and-cross-check) | Pipeline ids, callbacks, command line, cross-check | Awaiting merge; run with stand-ins only ([ADR-012](./adr/adr-012-pipeline-connection-command-line-and-cross-check.md)) |
-| [WP8](#wp8-documentation-truth-pass) | Guides that match the code | Pages updated, awaiting merge; issues not yet closed |
+| [WP7](#wp7-pipeline-connection-command-line-and-cross-check) | Pipeline ids, callbacks, command line, cross-check | Done (PR 100): stand-ins, plus one real cross-check ([ADR-012](./adr/adr-012-pipeline-connection-command-line-and-cross-check.md)) |
+| [WP8](#wp8-documentation-truth-pass) | Guides that match the code | Pages updated; outdated issues not yet closed |
 
 WP2, WP3 and WP4 can be built side by side. WP5 joins them together. WP6 and WP7 need WP5. WP8 comes last.
 

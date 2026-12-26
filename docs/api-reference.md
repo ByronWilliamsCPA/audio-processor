@@ -242,9 +242,11 @@ Options of `process`:
 options sends nothing. Another file, provider, language, key terms or summary choice is refused for that
 directory. Adding `--cross-check` to a rerun is accepted, and sends only the second vendor's request.
 
-When the second vendor's share of the time runs out, the files are written without its answer and the command then
-waits for the rest of `JOB_TIMEOUT_SECONDS`, so that a late answer is still saved for the next run. Without the second
-key, a rerun with `--cross-check` writes a saved first answer, and is refused if a second answer is saved too.
+When the second vendor's share of the time runs out, the files are written without its answer. The command says so and
+waits for the rest of `JOB_TIMEOUT_SECONDS`, and an answer that arrives in that time is saved for the next run. A
+request that has been silent for `ASR_TIMEOUT_SECONDS`, or is unanswered at that limit, is given up, and a rerun
+reports `OUTCOME_UNKNOWN`. Without the second key, a rerun with `--cross-check` writes a saved first answer, and is
+refused if a second answer is saved too.
 
 ## Python modules
 

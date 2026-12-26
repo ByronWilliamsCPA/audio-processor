@@ -41,7 +41,7 @@ Both need FFmpeg (`ffmpeg` and `ffprobe`) on the `PATH`.
 | `ASR_PROVIDER` | `deepgram` | `deepgram` or `elevenlabs`. A request may name the other one |
 | `ASR_LANGUAGE` | `en` | A language code such as `en` or `pt-BR`, or `multi` |
 | `ASR_KEYTERMS` | empty | Names and terms to expect, separated by commas. Added to those of each request |
-| `ASR_TIMEOUT_SECONDS` | `900` | Limit of one vendor request |
+| `ASR_TIMEOUT_SECONDS` | `900` | Longest silence from a vendor. It does not cut off an answer that keeps arriving |
 | `ASR_MAX_ATTEMPTS` | `3` | 1 to 5. Only failures the code treats as not billed are tried again |
 | `DEEPGRAM_API_KEY` | unset | Needed to use Deepgram |
 | `DEEPGRAM_BASE_URL` | `https://api.deepgram.com` | Where Deepgram requests go |

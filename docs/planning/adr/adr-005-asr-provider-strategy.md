@@ -49,15 +49,16 @@ A live check on 2026-12-25 used a synthetic one-minute clip with three voices an
 
 This clip shows how the interfaces behave. It says nothing about accuracy on real recordings.
 
-The finished code was run on the same clip later that day, with six key terms (SAIF, Marisol, Okonkwo, Oakhurst,
-Wellington, Tran):
+The code was run on the same clip later that day, with six key terms (SAIF, Marisol, Okonkwo, Oakhurst, Wellington,
+Tran):
 
-- The HTTP service (API, Redis and worker) ran one job per vendor, before the last fixes of that day. Both completed.
-  Deepgram found 2 speakers and ElevenLabs 4, for 3 voices.
-- `audio_processor process --cross-check` sent one request to each vendor and wrote eight files. The two vendors agreed
-  on all 129 compared positions. The same command again sent nothing.
-- Against the script, the service's transcripts differ in how numbers are written ("09:02AM" for "nine oh two a.m.")
-  and, for ElevenLabs, in one contraction.
+- The HTTP service (API, Redis and worker) ran one job per vendor on an early build, made before identifiers, callbacks,
+  the cross-check, the command line and many fixes. Both completed. Deepgram found 2 speakers and ElevenLabs 4, for 3
+  voices.
+- With the code merged in pull request 100, `audio_processor process --cross-check` sent one request to each vendor and
+  wrote eight files. The two vendors agreed on all 129 compared positions. The same command again sent nothing.
+- Apart from punctuation and capitals, the words of the service's transcripts differ from the script in how numbers are
+  written ("09:02AM" for "nine oh two a.m.") and, for ElevenLabs, in one contraction.
 
 ## Decision
 
