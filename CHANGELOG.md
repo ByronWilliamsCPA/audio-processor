@@ -66,13 +66,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   7 seconds
 - Worker concurrency is set by `WORKER_MAX_JOBS` (default 2), and the worker waits for running jobs when it is stopped
 - `docling-core` must be 2.70.0 or newer; `jinja2` is a new dependency of the `audio` extra
-- `docker-compose.prod.yml` is complete on its own, needs `REDIS_PASSWORD`, `API_KEYS` and Docker Compose 2.24.4 or
-  later, runs one API and one worker by default with a 2 GiB worker memory limit, and lets running jobs finish on stop
+- **BREAKING:** `docker-compose.prod.yml` is complete on its own and needs `REDIS_PASSWORD` (only A-Z, a-z, 0-9 and
+  `. _ ~ -`), `API_KEYS` and Docker Compose 2.24.4 or later. It turns API key checking on, so every client must send
+  `X-API-Key`. It runs one API and one worker by default with a 2 GiB worker memory limit, and lets running jobs finish
+  on stop
 - The container image no longer contains curl, libavcodec-extra, the Mesa GPU drivers, LLVM, the util-linux programs or
   any setuid file
 - ci: an integration test that is skipped, or kept from running, fails the test job
 - ci: "Dependency & Standards Validation" fails when a job it summarizes fails or `uv.lock` is out of date, and
-  "Security Gate Validation" no longer accepts a skipped scan
+  "Security Gate Validation" fails when the shared security workflow is skipped as a whole. Single scans inside it can
+  still be skipped, and the gate still passes, on a pull request that changes none of the files they watch
 - ci: the placeholder fuzzing setup is replaced by an Atheris harness for the vendor response parsers and output files,
   and the weekly mutation job runs mutmut on those modules with a minimum score of 80%
 - Documentation: the README, API reference, guides, architecture page and policy pages now describe the service as it
