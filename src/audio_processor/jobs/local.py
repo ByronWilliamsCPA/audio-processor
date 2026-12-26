@@ -389,7 +389,8 @@ def _let_finish(
         left = deadline.remaining()
         if on_wait is not None and unfinished.call.is_alive():
             on_wait(left)
-        unfinished.call.join(left)
+        # Read again: saying so can take time that the job does not have.
+        unfinished.call.join(deadline.remaining())
     try:
         return unfinished.answer.get_nowait()
     except queue.Empty:
@@ -515,6 +516,7 @@ def process_file(
             )
 
     late = None
+    waiting_for = unfinished
     try:
         context = ArtifactContext(
             job_id=job_id,
@@ -529,12 +531,16 @@ def process_file(
             cross_check_failure=None if check is None else check.facts.error,
         )
         names = write_artifacts(output_dir, render_artifacts(outcome.result, context))
+    except (KeyboardInterrupt, SystemExit):
+        # The command was told to stop, so no late answer is waited for.
+        waiting_for = None
+        raise
     finally:
         # Also when writing failed: the second answer is paid for.
-        if unfinished is not None:
-            late = _let_finish(unfinished, deadline, on_wait)
-            # Windows cannot remove a file that the request still had open.
-            shutil.rmtree(temporary, ignore_errors=True)
+        if waiting_for is not None:
+            late = _let_finish(waiting_for, deadline, on_wait)
+        # Windows cannot remove a file that a request still had open.
+        shutil.rmtree(temporary, ignore_errors=True)
     if late is not None:
         check = _after_the_files(late)
     return summarize_job(outcome, quality, names, check)

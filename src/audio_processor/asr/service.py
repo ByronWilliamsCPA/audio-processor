@@ -18,7 +18,11 @@ from audio_processor.asr.base import TranscriptionOutcome
 from audio_processor.asr.http import ASRRequestError
 from audio_processor.asr.raw_store import DamagedResponseError, request_fingerprint
 from audio_processor.asr.utterances import TranscriptParseError
-from audio_processor.core.exceptions import ErrorCode, TranscriptionError
+from audio_processor.core.exceptions import (
+    ErrorCode,
+    JobTimeoutError,
+    TranscriptionError,
+)
 from audio_processor.core.models import UtteranceKind
 from audio_processor.utils.logging import get_logger
 
@@ -134,7 +138,11 @@ def run_transcription(
                 attempt=attempts,
                 delay_seconds=delay,
             )
-            sleep(delay)
+            try:
+                sleep(delay)
+            except JobTimeoutError as stopped:
+                # No time to ask again, so this refusal is what happened.
+                raise stopped from exc
             continue
 
         _save(store, raw)
