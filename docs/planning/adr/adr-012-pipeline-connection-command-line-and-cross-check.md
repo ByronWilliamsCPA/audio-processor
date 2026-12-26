@@ -122,11 +122,13 @@ of a job's folder.
 - A rerun that matches it sends nothing. Adding `--cross-check` pays the second vendor only.
 - Without the second key, a rerun still writes a saved first answer. If a second answer is saved too it is refused,
   so that new files do not drop a comparison that was paid for.
-- When the second vendor's share of the time runs out, the files are written and the command then waits for the rest
-  of the job's time limit, so that an answer that was paid for is still saved. The same command again uses it. It waits
-  in the same way when a file cannot be written.
-- The first vendor's call is not cut off at the time limit. There is nothing to write without its answer, and giving up
-  would lose a result that is usually billed. A person can stop the command.
+- When the second vendor's share of the time runs out, the files are written without its answer. The command says so
+  and waits for the rest of the job's time limit, and the request goes on listening. A response that arrives in that
+  time is saved, and the same command again uses it. The command waits in the same way when a file cannot be written.
+  A request that has been silent for `ASR_TIMEOUT_SECONDS`, or is unanswered at the job's time limit, is given up: it
+  may be billed, nothing is saved, and a rerun reports `OUTCOME_UNKNOWN`.
+- An answer from the first vendor that is still arriving at the time limit is not cut off. There is nothing to write
+  without it, and giving up would lose a result that is usually billed. A person can stop the command.
 - A rerun without `--cross-check` writes the files without the comparison. The second vendor's answer stays in `raw/`,
   and adding the option again puts the comparison back without a new request.
 - Another recording or other options are refused, as is a directory with output files or vendor responses that no

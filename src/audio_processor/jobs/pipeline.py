@@ -170,6 +170,7 @@ def transcribe(
     *,
     deadline: StageDeadline,
     stop: threading.Event,
+    hear_until: StageDeadline | None = None,
 ) -> TranscriptionOutcome:
     """Get the transcript, paying for it at most once.
 
@@ -178,14 +179,20 @@ def transcribe(
         request (ASRRequest): What the job asked for.
         provider_name (str | None): Vendor; None uses the configured one.
         raw_dir (Path): Where the vendor's response is saved.
-        deadline (StageDeadline): The attempt's time budget.
+        deadline (StageDeadline): The time in which a request may be sent.
         stop (threading.Event): Set when the attempt is over.
+        hear_until (StageDeadline | None): How long a request that was sent
+            may stay silent, if that is longer than the deadline.
 
     Returns:
         TranscriptionOutcome: The transcript and how it was obtained.
     """
-    # The wait for a response must not outlast the job.
-    timeout = min(settings.asr_timeout_seconds, deadline.remaining())
+    # No request starts once the deadline has passed, and the wait for a
+    # response must not outlast the job.
+    left = deadline.remaining()
+    if hear_until is not None:
+        left = hear_until.remaining()
+    timeout = min(settings.asr_timeout_seconds, left)
     provider = create_provider(
         settings.model_copy(update={"asr_timeout_seconds": timeout}), provider_name
     )
@@ -305,6 +312,7 @@ def run_cross_check(
     *,
     deadline: StageDeadline,
     stop: threading.Event,
+    hear_until: StageDeadline | None = None,
 ) -> CrossCheckRun:
     """Get the second vendor's transcript, paying for it at most once.
 
@@ -318,6 +326,8 @@ def run_cross_check(
         raw_dir (Path): Where the job's vendor responses are saved.
         deadline (StageDeadline): The second vendor's budget.
         stop (threading.Event): Set when the attempt is over.
+        hear_until (StageDeadline | None): How long a request that was sent
+            may stay silent, if that is longer than the budget.
 
     Returns:
         CrossCheckRun: The transcript, or why there is none.
@@ -327,7 +337,13 @@ def run_cross_check(
     words_only = replace(request, diarize=False, summarize=False)
     try:
         outcome = transcribe(
-            audio, words_only, vendor, raw_dir, deadline=deadline, stop=stop
+            audio,
+            words_only,
+            vendor,
+            raw_dir,
+            deadline=deadline,
+            stop=stop,
+            hear_until=hear_until,
         )
     except JobTimeoutError:
         return failed_cross_check(vendor, ErrorCode.ASR_TIMEOUT, CROSS_CHECK_TIMED_OUT)

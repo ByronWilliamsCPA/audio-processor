@@ -13,6 +13,7 @@ import socket
 import stat
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -31,8 +32,7 @@ from tests.fake_vendor import KEY
 from tests.integration.job_env import require_media_tools
 
 if TYPE_CHECKING:
-    import threading
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
     from click.testing import Result
 
@@ -287,16 +287,63 @@ def test_an_answer_that_ends_after_the_files_are_written_is_kept(
 
 
 @pytest.fixture
-def late_second_answer(
-    speech: Path, out: Path, vendor: FakeVendor, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A second answer that comes after its share of the time, within the job's."""
+def short_share(speech: Path, out: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A finished first run, then a second vendor with 6 of the job's 20 seconds."""
     # Most of the time limit is kept back, so the share ends well before the
     # job's time does.
     assert _process(speech, out).exit_code == 0
     monkeypatch.setattr(pipeline, "_WRITE_RESERVE_SHARE", 0.7)
     monkeypatch.setattr(settings, "job_timeout_seconds", 20)
+
+
+@pytest.fixture
+def late_second_answer(short_share: None, vendor: FakeVendor) -> None:
+    """A second answer that comes after its share of the time, within the job's."""
+    _ = short_share
     vendor.trickle_seconds = 9
+
+
+@pytest.fixture
+def silent_second_vendor(short_share: None, vendor: FakeVendor) -> Iterator[None]:
+    """A second vendor that sends nothing for 9 seconds, then everything."""
+    _ = short_share
+    vendor.held = {"elevenlabs"}
+    vendor.release.clear()
+    later = threading.Timer(9, vendor.release.set)
+    later.start()
+    yield
+    later.cancel()
+
+
+@pytest.mark.usefixtures("silent_second_vendor")
+def test_an_answer_that_follows_a_long_silence_is_kept(
+    speech: Path, out: Path, vendor: FakeVendor
+) -> None:
+    # Speech-to-text vendors work first and then send the whole answer at once.
+    late = _process(speech, out, "--cross-check")
+
+    assert late.exit_code == 3, late.output
+    assert "Cross-check not done [ASR_TIMEOUT]" in late.stderr
+    assert "for the second vendor's answer" in late.stderr
+    assert list((out / "raw").glob("elevenlabs.*.meta.json"))
+    assert not (out / "raw" / "elevenlabs.call-started.json").exists()
+    again = _process(speech, out, "--cross-check")
+    assert again.exit_code == 0, again.output
+    assert _vendors(vendor) == ["deepgram", "elevenlabs"]
+
+
+@pytest.mark.usefixtures("silent_second_vendor")
+def test_no_request_is_sent_after_the_second_vendor_was_given_up_on(
+    speech: Path, out: Path, vendor: FakeVendor
+) -> None:
+    # Hearing a late answer must not turn into asking again.
+    vendor.statuses = [429]
+
+    result = _process(speech, out, "--cross-check")
+
+    assert result.exit_code == 3, result.output
+    assert _vendors(vendor) == ["deepgram", "elevenlabs"]
+    assert not (out / "raw" / "elevenlabs.call-started.json").exists()
 
 
 @pytest.mark.usefixtures("late_second_answer")
@@ -323,9 +370,13 @@ def test_the_prepared_audio_is_removed_only_after_the_second_call(
     wait = local._let_finish
     seen: list[int] = []
 
-    def watched(call: threading.Thread, deadline: StageDeadline) -> None:
+    def watched(
+        call: threading.Thread,
+        deadline: StageDeadline,
+        on_wait: Callable[[float], None] | None,
+    ) -> None:
         seen.append(len(list(temporary.glob("cli-*/*"))))
-        wait(call, deadline)
+        wait(call, deadline, on_wait)
 
     monkeypatch.setattr(local, "_let_finish", watched)
 
@@ -335,6 +386,21 @@ def test_the_prepared_audio_is_removed_only_after_the_second_call(
     assert seen, "the second call had ended before the command waited for it"
     assert seen[0] > 0
     assert not list(temporary.iterdir())
+
+
+def test_a_damaged_second_answer_says_which_files_to_delete(
+    speech: Path, out: Path, vendor: FakeVendor
+) -> None:
+    assert _process(speech, out, "--cross-check").exit_code == 0
+    (saved,) = (out / "raw").glob("elevenlabs.*.response.json")
+    _ = saved.write_bytes(b"{}")
+
+    again = _process(speech, out, "--cross-check")
+
+    assert again.exit_code == 3, again.output
+    assert "Cross-check not done [OUTCOME_UNKNOWN]" in again.stderr
+    assert "*.response.json" in again.stderr
+    assert _vendors(vendor) == ["deepgram", "elevenlabs"]
 
 
 def test_a_cross_check_that_may_have_been_billed_says_how_to_go_on(

@@ -58,7 +58,7 @@ from audio_processor.services.audio_converter import AudioConverter
 from audio_processor.services.transcript_formatter import render_artifacts
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Callable, Iterable
 
     from audio_processor.core.models import JobResult, PreparedAudio
     from audio_processor.jobs.pipeline import CrossCheckRun, TranscriptionOutcome
@@ -319,10 +319,11 @@ def _cross_check_in_time(
 ) -> tuple[CrossCheckRun, threading.Thread | None]:
     """Ask the second vendor, but wait no longer than the budget allows.
 
-    The HTTP timeout limits each read, not the whole answer, so a vendor that
-    trickles would hold back the files of a transcript already paid for. As in
-    the worker, the wait is given up and the call goes on in its thread, which
-    is returned if it is still running (see ``_let_finish``).
+    A second vendor that is slow must not hold back the files of a transcript
+    already paid for. The wait is given up and the call goes on in its thread,
+    which is returned if it is still running (see ``_let_finish``). The request
+    listens until the job's time limit, not only until the budget ends: a
+    vendor works in silence and then sends its whole answer.
     """
     budget = cross_check_deadline(deadline)
     ask = partial(
@@ -333,6 +334,7 @@ def _cross_check_in_time(
         raw_dir,
         deadline=budget,
         stop=stop,
+        hear_until=deadline,
     )
     try:
         wait = budget.remaining()
@@ -342,7 +344,8 @@ def _cross_check_in_time(
     # #CRITICAL: timing: a call that nobody waits for must not keep the command
     # running, so its thread is a daemon. If the command ends during the call,
     # the marker in raw/ keeps a rerun from paying for it again.
-    # #VERIFY: tests/integration/test_cli_process.py trickles the answer.
+    # #VERIFY: tests/integration/test_cli_process.py trickles the answer, and
+    # holds one back in silence.
     call = threading.Thread(target=lambda: answer.put(ask()), daemon=True)
     call.start()
     try:
@@ -355,18 +358,32 @@ def _cross_check_in_time(
         return failed, call
 
 
-def _let_finish(call: threading.Thread, deadline: StageDeadline) -> None:
+def _let_finish(
+    call: threading.Thread,
+    deadline: StageDeadline,
+    on_wait: Callable[[float], None] | None,
+) -> None:
     """Give a call that was given up on the rest of the job's time to end.
 
     The files are written by now, or could not be. A call that ends saves the
     answer that was paid for, or removes its marker, and a rerun can use
-    either.
+    either. ``on_wait`` is told how long this may take, so that the user is not
+    left to guess why the command has not ended.
     """
     with contextlib.suppress(JobTimeoutError):
-        call.join(deadline.remaining())
+        left = deadline.remaining()
+        if on_wait is not None and call.is_alive():
+            on_wait(left)
+        call.join(left)
 
 
-def process_file(source: Path, output_dir: Path, options: LocalOptions) -> JobResult:
+def process_file(
+    source: Path,
+    output_dir: Path,
+    options: LocalOptions,
+    *,
+    on_wait: Callable[[float], None] | None = None,
+) -> JobResult:
     """Transcribe a local file and write the output files.
 
     Nothing is paid for until the keys, the file and the output directory have
@@ -380,6 +397,8 @@ def process_file(source: Path, output_dir: Path, options: LocalOptions) -> JobRe
         output_dir (Path): Where the output files and ``raw/`` go; made if it
             does not exist.
         options (LocalOptions): What to ask for.
+        on_wait (Callable[[float], None] | None): Called with the most seconds
+            left before the command waits for a late second-vendor answer.
 
     Returns:
         JobResult: What the service would report for the same job. A failed
@@ -478,5 +497,5 @@ def process_file(source: Path, output_dir: Path, options: LocalOptions) -> JobRe
         finally:
             # Also when writing failed: the second answer is paid for.
             if unfinished is not None:
-                _let_finish(unfinished, deadline)
+                _let_finish(unfinished, deadline, on_wait)
     return summarize_job(outcome, quality, names, check)
