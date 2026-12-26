@@ -123,7 +123,12 @@ of a job's folder.
 - Without the second key, a rerun still writes a saved first answer. If a second answer is saved too it is refused,
   so that new files do not drop a comparison that was paid for.
 - When the second vendor's share of the time runs out, the files are written and the command then waits for the rest
-  of the job's time limit, so that an answer that was paid for is still saved. The same command again uses it.
+  of the job's time limit, so that an answer that was paid for is still saved. The same command again uses it. It waits
+  in the same way when a file cannot be written.
+- The first vendor's call is not cut off at the time limit. There is nothing to write without its answer, and giving up
+  would lose a result that is usually billed. A person can stop the command.
+- A rerun without `--cross-check` writes the files without the comparison. The second vendor's answer stays in `raw/`,
+  and adding the option again puts the comparison back without a new request.
 - Another recording or other options are refused, as is a directory with output files or vendor responses that no
   `run.json` accounts for. Nothing is overwritten by a transcript of something else, and nothing is paid without the
   user choosing a new directory.

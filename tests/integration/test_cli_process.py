@@ -31,10 +31,12 @@ from tests.fake_vendor import KEY
 from tests.integration.job_env import require_media_tools
 
 if TYPE_CHECKING:
+    import threading
     from collections.abc import Callable
 
     from click.testing import Result
 
+    from audio_processor.jobs.deadline import StageDeadline
     from tests.fake_vendor import FakeVendor
 
 pytestmark = pytest.mark.integration
@@ -282,6 +284,57 @@ def test_an_answer_that_ends_after_the_files_are_written_is_kept(
     again = _process(speech, out, "--cross-check")
     assert again.exit_code == 0, again.output
     assert _vendors(vendor) == ["deepgram", "elevenlabs"]
+
+
+@pytest.fixture
+def late_second_answer(
+    speech: Path, out: Path, vendor: FakeVendor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second answer that comes after its share of the time, within the job's."""
+    # Most of the time limit is kept back, so the share ends well before the
+    # job's time does.
+    assert _process(speech, out).exit_code == 0
+    monkeypatch.setattr(pipeline, "_WRITE_RESERVE_SHARE", 0.7)
+    monkeypatch.setattr(settings, "job_timeout_seconds", 20)
+    vendor.trickle_seconds = 9
+
+
+@pytest.mark.usefixtures("late_second_answer")
+def test_a_late_second_answer_is_kept_when_a_file_cannot_be_written(
+    speech: Path, out: Path
+) -> None:
+    (out / "transcript.txt").unlink()
+    (out / "transcript.txt").mkdir()
+
+    result = _process(speech, out, "--cross-check")
+
+    assert result.exit_code == 1, result.output
+    assert list((out / "raw").glob("elevenlabs.*.meta.json"))
+    assert not (out / "raw" / "elevenlabs.call-started.json").exists()
+
+
+@pytest.mark.usefixtures("late_second_answer")
+def test_the_prepared_audio_is_removed_only_after_the_second_call(
+    speech: Path, out: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Windows cannot delete a file that the call still has open.
+    temporary = tmp_path / "temporary"
+    monkeypatch.setattr(settings, "audio_temp_dir", str(temporary))
+    wait = local._let_finish
+    seen: list[int] = []
+
+    def watched(call: threading.Thread, deadline: StageDeadline) -> None:
+        seen.append(len(list(temporary.glob("cli-*/*"))))
+        wait(call, deadline)
+
+    monkeypatch.setattr(local, "_let_finish", watched)
+
+    result = _process(speech, out, "--cross-check")
+
+    assert result.exit_code == 3, result.output
+    assert seen, "the second call had ended before the command waited for it"
+    assert seen[0] > 0
+    assert not list(temporary.iterdir())
 
 
 def test_a_cross_check_that_may_have_been_billed_says_how_to_go_on(

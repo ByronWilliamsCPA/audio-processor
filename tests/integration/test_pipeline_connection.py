@@ -210,7 +210,8 @@ async def test_a_bad_receiver_changes_neither_the_job_nor_its_time(
     took = datetime.fromisoformat(record["completed_at"]) - datetime.fromisoformat(
         record["started_at"]
     )
-    # Four callbacks of this job, waited for in line, would take 12 seconds.
+    # The three callbacks sent before the job's end, waited for in line, would
+    # take 9 seconds. The last one and the drain at shutdown are not timed here.
     assert took.total_seconds() < 3
 
 

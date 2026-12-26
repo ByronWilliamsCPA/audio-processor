@@ -358,8 +358,9 @@ def _cross_check_in_time(
 def _let_finish(call: threading.Thread, deadline: StageDeadline) -> None:
     """Give a call that was given up on the rest of the job's time to end.
 
-    The files are written by now. A call that ends saves the answer that was
-    paid for, or removes its marker, and a rerun can use either.
+    The files are written by now, or could not be. A call that ends saves the
+    answer that was paid for, or removes its marker, and a rerun can use
+    either.
     """
     with contextlib.suppress(JobTimeoutError):
         call.join(deadline.remaining())
@@ -456,19 +457,26 @@ def process_file(source: Path, output_dir: Path, options: LocalOptions) -> JobRe
                 stop=stop,
             )
 
-    context = ArtifactContext(
-        job_id=job_id,
-        source_filename=source.name,
-        source_sha256=source_sha256,
-        audio_sha256=outcome.raw.audio_sha256,
-        audio_duration_seconds=prepared.duration_seconds,
-        quality=quality,
-        keyterms=options.keyterms,
-        review_budget_seconds=settings.review_budget_minutes * 60,
-        secondary_result=None if check is None else check.result,
-        cross_check_failure=None if check is None else check.facts.error,
-    )
-    names = write_artifacts(output_dir, render_artifacts(outcome.result, context))
-    if unfinished is not None:
-        _let_finish(unfinished, deadline)
+        # Still inside the temporary directory: a call that was given up on has
+        # the audio open, and Windows cannot delete an open file.
+        try:
+            context = ArtifactContext(
+                job_id=job_id,
+                source_filename=source.name,
+                source_sha256=source_sha256,
+                audio_sha256=outcome.raw.audio_sha256,
+                audio_duration_seconds=prepared.duration_seconds,
+                quality=quality,
+                keyterms=options.keyterms,
+                review_budget_seconds=settings.review_budget_minutes * 60,
+                secondary_result=None if check is None else check.result,
+                cross_check_failure=None if check is None else check.facts.error,
+            )
+            names = write_artifacts(
+                output_dir, render_artifacts(outcome.result, context)
+            )
+        finally:
+            # Also when writing failed: the second answer is paid for.
+            if unfinished is not None:
+                _let_finish(unfinished, deadline)
     return summarize_job(outcome, quality, names, check)
