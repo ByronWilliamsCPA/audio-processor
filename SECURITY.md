@@ -60,15 +60,17 @@ An upload is attacker-controlled. `ffprobe` and FFmpeg read it, and the audio
 that FFmpeg prepares from it is read with `soundfile` and `numpy`.
 
 **Controls applied**: the HTTP service stores an upload under a name made from
-the job id, and keeps the client's extension only when it names an accepted media
-type. FFmpeg and `ffprobe` may open local files only, in a fixed list of
+the job id, and keeps the client's extension only when it names an accepted
+media type. FFmpeg and `ffprobe` may open local files only, in a fixed list of
 containers, so a playlist that names other files is refused. Both are started
 from an argument list, never through a shell. Uploads over the size or length
 limit are refused. Temporary files are removed when a job ends, and the worker
-removes what jobs left behind. It does not remove the command line's `cli-*`
-folders in `AUDIO_TEMP_DIR`. They can keep the prepared audio if the command is
-killed, and on Windows also if it stops or ends while the second vendor has not
-answered. The command line reads whatever path its user names.
+removes what jobs left behind. A removal can fail: a job logs that, and the
+command line ignores it. The worker does not remove the command line's `cli-*`
+folders in `AUDIO_TEMP_DIR`. They can keep the prepared audio if removal fails
+or the command is killed, and on Windows also if it stops or ends while the
+second vendor has not answered. The command line reads whatever path its user
+names.
 
 ### Dependency CVEs
 
@@ -89,8 +91,8 @@ Media metadata, file names and vendor responses can hold attacker-controlled
 strings.
 
 **Controls applied**: only typed fields are taken from the `ffprobe` report, the
-HTML transcript is rendered with autoescaping, and known secrets and
-credential-shaped values are redacted from log lines.
+HTML transcript is rendered with autoescaping, and credential-shaped values and
+known secrets of four characters or more are redacted from log lines.
 
 ### API Access and Callbacks
 

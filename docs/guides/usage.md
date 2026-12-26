@@ -54,13 +54,13 @@ The folder then holds the eight output files and `raw/`, with the vendor's respo
   accepted, and sends only the second vendor's request.
 - **`--cross-check`** also asks the second vendor, at a second fee, and lists the differences in `review.json`. It
   needs both keys. If only the second vendor fails, the transcript is written and the exit status is 3.
-- **A slow second vendor**, one that has not answered when its share of `JOB_TIMEOUT_SECONDS` ends (the time left,
-  less up to 120 s for writing), is left out of the files. They are written, and the command says that it is waiting,
-  for up to the rest of the limit. An answer that arrives in that time is saved, and the same command again uses it. A
-  request that has been silent for `ASR_TIMEOUT_SECONDS`, or is unanswered at the job's time limit, is given up: it
-  may be billed, nothing is saved, and a rerun reports `OUTCOME_UNKNOWN`. With the default settings a silent request
-  reaches `ASR_TIMEOUT_SECONDS` first, so the files are written only then. Stopping the command during the wait loses
-  the answer too.
+- **A slow second vendor**, one that has not answered when its share of `JOB_TIMEOUT_SECONDS` ends (the time left, less
+  up to 120 s for writing), is left out of the files. They are written, and the command says that it is waiting, for up
+  to the rest of the limit. An answer that arrives in that time is saved, and the same command again uses it. A request
+  that has been silent for `ASR_TIMEOUT_SECONDS`, or is unanswered at the job's time limit, is given up: it may be
+  billed, nothing is saved, and a rerun reports `OUTCOME_UNKNOWN`. With the default settings a silent request usually
+  reaches `ASR_TIMEOUT_SECONDS` first, and the files are written only then; if preparing the audio and the first vendor
+  took long, the files come first. Stopping the command during the wait loses the answer too.
 - **Without the second key**, a rerun with `--cross-check` still writes a saved first answer. It is refused if a second
   answer is saved too, because the new files would drop the comparison you paid for.
 - **Without `--cross-check`**, a rerun is not refused and writes `review.json` without the comparison. Adding the option

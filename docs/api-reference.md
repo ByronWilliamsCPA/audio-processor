@@ -38,7 +38,9 @@ is off. A refused request gets 429 with a `Retry-After` header. The other routes
 
 ### POST /api/v1/process
 
-A `multipart/form-data` request. It answers 202 once the file is stored and queued.
+A `multipart/form-data` request. It answers 202 once the file is stored and a job record exists. The job goes on the
+queue only with `ENQUEUE_ENABLED=true`, which is off by default; without it nothing processes the job (see
+[configuration](guides/configuration.md)).
 
 | Field | Default | Meaning |
 | --- | --- | --- |
@@ -171,7 +173,8 @@ you upload the same file again.
 
 ## Callbacks
 
-With `callback_url`, the service posts JSON to it for each state change. See
+With `callback_url`, the service tries to post JSON to it for each state change. A post can fail after its retries, or
+be dropped when too many are waiting, so the status endpoint is the record. See
 [configuration](guides/configuration.md#status-callbacks) for the settings and
 [ADR-012](planning/adr/adr-012-pipeline-connection-command-line-and-cross-check.md) for the rules.
 

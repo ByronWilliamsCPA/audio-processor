@@ -199,9 +199,10 @@ The `status` command described in version 1.0 of this page was never built.
 | `audio_processor config` | Show project name, version, debug flag and log level |
 | `audio_processor hello` | A greeting left over from the project template |
 
-`process` takes `--provider`, `--keyterm`, `--language`, `--summary` and `--cross-check`. A rerun into the same directory
-does not pay again, and another recording or other options are refused; adding `--cross-check` is accepted. Exit status
-is 0, 1 for a failure, 2 for wrong usage, or 3 when the transcript was written but the cross-check could not be done
+`process` takes `--provider`, `--keyterm`, `--language`, `--summary` and `--cross-check`. A rerun into the same
+directory does not pay again, and another recording or other options are refused; adding `--cross-check` is accepted,
+and pays the second vendor unless its answer is already saved. Exit status is 0, 1 for a failure, 2 for wrong usage, or
+3 when the transcript was written but the cross-check could not be done
 ([ADR-012](./adr/adr-012-pipeline-connection-command-line-and-cross-check.md)).
 
 ## 6. Security

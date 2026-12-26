@@ -63,11 +63,12 @@ flowchart LR
    before parsing it
    ([ADR-007](../../../planning/adr/adr-007-raw-responses-and-billed-calls.md)).
 5. **Cross-check** sends the audio to the second vendor when the upload asked for it. A failed call does not fail the
-   job. Asking for it without the second vendor's key refuses the job before anything is paid for.
+   job. Asking for it without the second vendor's key refuses the job before anything is paid for. A retried job whose
+   first answer is already saved runs on and reports the cross-check as failed.
 6. **Write files** renders the eight output files into `ARTIFACT_DIR/<job_id>/`. The job record holds facts and file
    names, not transcript text.
 7. Clients poll `GET /api/v1/status/{job_id}`, then read results and files. With a `callback_url` on an allowed host,
-   each state change is also posted to it
+   the service also tries to post each state change to it; a post can fail or be dropped
    ([ADR-012](../../../planning/adr/adr-012-pipeline-connection-command-line-and-cross-check.md)).
 8. A worker asks for a retry only after a failure the code treats as not billed. The queue also runs a stopped
    worker's job again: that run uses a saved response, or fails if a call was started and its outcome is unknown. Every

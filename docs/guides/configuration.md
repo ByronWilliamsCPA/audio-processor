@@ -96,8 +96,9 @@ A recording shorter than one second is refused with `FILE_TOO_SHORT`.
 | `JOB_RESULT_TTL_SECONDS` | `86400` | How long Redis keeps a job record. The output files stay |
 | `WORKER_MAX_JOBS` | `2` | 1 to 32. Jobs one worker runs at once |
 
-A run that ends in a failure the code treats as not billed, such as a 429 answer, is repeated after a pause. One
-upload can therefore reach a vendor up to `ASR_MAX_ATTEMPTS` times `JOB_MAX_RETRIES` times, 9 with the defaults.
+A run that ends in a failure the code treats as not billed, such as a 429 answer, is repeated after a pause, while
+`JOB_MAX_RETRIES` allows another run and the vendor does not ask for a wait of more than 300 s. One upload can
+therefore reach a vendor up to `ASR_MAX_ATTEMPTS` times `JOB_MAX_RETRIES` times, 9 with the defaults.
 
 Once a job record has expired, the status, results and artifact endpoints answer 404 for that job. The `memory`
 store never expires a record; it forgets them all when the process stops.
@@ -155,7 +156,8 @@ The process refuses to start, naming the setting, when a value is out of range, 
 
 `docker-compose.yml` (development) and `docker-compose.prod.yml` (production) set `JOB_STORE_BACKEND`,
 `ENQUEUE_ENABLED`, `REDIS_URL` and the two folders themselves, and pass the other settings through from your shell or
-`.env`. These variables are read by Compose, not by the application:
+`.env`. The production file sets `LOG_LEVEL` to `WARNING` and `JSON_LOGS` to `true` when they are unset. These
+variables are read by Compose, not by the application:
 
 | Variable | Default | What it does |
 | --- | --- | --- |

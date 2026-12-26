@@ -20,7 +20,7 @@ Aspirational (not mechanically gated): 70% branch coverage; 90% on critical path
 - `tests/unit/`: fast, isolated tests; all external I/O mocked.
 - `tests/integration/`: tests that drive the real `ffmpeg`, `redis-server` and ARQ worker, with local HTTP servers
   standing in for the vendors and the callback receiver. No test calls a real vendor. They skip when a program is
-  missing, unless `REQUIRE_SERVICES=1`.
+  missing, unless `REQUIRE_SERVICES=1`; the HTTPS callback tests need `openssl` and error without it.
 - `tests/conftest.py`: shared fixtures only; no test logic.
 
 ## Fixture conventions

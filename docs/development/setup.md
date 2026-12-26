@@ -102,6 +102,8 @@ cp .env.example .env
 DEEPGRAM_API_KEY=your-api-key-here
 ```
 
+For ElevenLabs instead, set `ELEVENLABS_API_KEY` and `ASR_PROVIDER=elevenlabs`.
+
 The HTTP service also needs `JOB_STORE_BACKEND=redis` and `ENQUEUE_ENABLED=true`; see
 [Configuration](../guides/configuration.md).
 
