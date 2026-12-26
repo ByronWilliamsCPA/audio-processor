@@ -124,9 +124,11 @@ of a job's folder.
   so that new files do not drop a comparison that was paid for.
 - When the second vendor's share of the time runs out, the files are written without its answer. The command says so
   and waits for the rest of the job's time limit, and the request goes on listening. A response that arrives in that
-  time is saved, and the same command again uses it. The command waits in the same way when a file cannot be written.
-  A request that has been silent for `ASR_TIMEOUT_SECONDS`, or is unanswered at the job's time limit, is given up: it
-  may be billed, nothing is saved, and a rerun reports `OUTCOME_UNKNOWN`.
+  time is saved, the command says so, and the same command again uses it. The command waits in the same way when a file
+  cannot be written. A request that has been silent for `ASR_TIMEOUT_SECONDS`, or is unanswered at the job's time
+  limit, is given up: it may be billed, nothing is saved, and a rerun reports `OUTCOME_UNKNOWN`.
+- The prepared audio is removed before that wait, so that a command which is killed while it waits leaves no recording
+  in the temporary folder.
 - An answer from the first vendor that is still arriving at the time limit is not cut off. There is nothing to write
   without it, and giving up would lose a result that is usually billed. A person can stop the command.
 - A rerun without `--cross-check` writes the files without the comparison. The second vendor's answer stays in `raw/`,

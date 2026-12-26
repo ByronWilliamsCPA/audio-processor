@@ -17,7 +17,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from click.testing import CliRunner
@@ -36,7 +36,6 @@ if TYPE_CHECKING:
 
     from click.testing import Result
 
-    from audio_processor.jobs.deadline import StageDeadline
     from tests.fake_vendor import FakeVendor
 
 pytestmark = pytest.mark.integration
@@ -323,8 +322,9 @@ def test_an_answer_that_follows_a_long_silence_is_kept(
     late = _process(speech, out, "--cross-check")
 
     assert late.exit_code == 3, late.output
-    assert "Cross-check not done [ASR_TIMEOUT]" in late.stderr
     assert "for the second vendor's answer" in late.stderr
+    assert "Cross-check not done [ASR_TIMEOUT]" in late.stderr
+    assert "Run the same command again to add its answer" in late.stderr
     assert list((out / "raw").glob("elevenlabs.*.meta.json"))
     assert not (out / "raw" / "elevenlabs.call-started.json").exists()
     again = _process(speech, out, "--cross-check")
@@ -356,36 +356,73 @@ def test_a_late_second_answer_is_kept_when_a_file_cannot_be_written(
     result = _process(speech, out, "--cross-check")
 
     assert result.exit_code == 1, result.output
+    # The command did give up on the answer before the write failed.
+    assert "for the second vendor's answer" in result.stderr
     assert list((out / "raw").glob("elevenlabs.*.meta.json"))
     assert not (out / "raw" / "elevenlabs.call-started.json").exists()
 
 
 @pytest.mark.usefixtures("late_second_answer")
-def test_the_prepared_audio_is_removed_only_after_the_second_call(
+def test_no_audio_is_on_disk_while_a_late_answer_is_waited_for(
     speech: Path, out: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Windows cannot delete a file that the call still has open.
+    # A command that is killed here must not leave the recording behind.
     temporary = tmp_path / "temporary"
     monkeypatch.setattr(settings, "audio_temp_dir", str(temporary))
     wait = local._let_finish
-    seen: list[int] = []
+    seen: list[list[Path]] = []
 
-    def watched(
-        call: threading.Thread,
-        deadline: StageDeadline,
-        on_wait: Callable[[float], None] | None,
-    ) -> None:
-        seen.append(len(list(temporary.glob("cli-*/*"))))
-        wait(call, deadline, on_wait)
+    def watched(*args: Any) -> object:
+        seen.append(list(temporary.iterdir()))
+        return wait(*args)
 
     monkeypatch.setattr(local, "_let_finish", watched)
 
     result = _process(speech, out, "--cross-check")
 
     assert result.exit_code == 3, result.output
-    assert seen, "the second call had ended before the command waited for it"
-    assert seen[0] > 0
-    assert not list(temporary.iterdir())
+    assert seen == [[]]
+
+
+@pytest.mark.usefixtures("late_second_answer")
+def test_audio_that_could_not_be_removed_is_removed_after_the_wait(
+    speech: Path, out: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Windows cannot delete a file that the request still has open. This puts
+    # one back where such a delete would have left it.
+    prepare, wait = local.prepare_audio, local._let_finish
+    folders: list[Path] = []
+
+    def prepared(source: Path, folder: Path, *args: Any, **kwargs: Any) -> object:
+        folders.append(folder)
+        return prepare(source, folder, *args, **kwargs)
+
+    def left_behind(*args: Any) -> object:
+        folders[0].mkdir(exist_ok=True)
+        _ = (folders[0] / "held.flac").write_bytes(b"audio")
+        return wait(*args)
+
+    monkeypatch.setattr(local, "prepare_audio", prepared)
+    monkeypatch.setattr(local, "_let_finish", left_behind)
+
+    result = _process(speech, out, "--cross-check")
+
+    assert result.exit_code == 3, result.output
+    assert folders
+    assert not folders[0].exists()
+
+
+@pytest.mark.usefixtures("silent_second_vendor")
+def test_a_late_refusal_is_reported_as_it_is(
+    speech: Path, out: Path, vendor: FakeVendor
+) -> None:
+    vendor.statuses = [401]
+
+    result = _process(speech, out, "--cross-check")
+
+    assert result.exit_code == 3, result.output
+    assert "Cross-check not done [ASR_AUTH_ERROR]" in result.stderr
+    assert not (out / "raw" / "elevenlabs.call-started.json").exists()
 
 
 def test_a_damaged_second_answer_says_which_files_to_delete(

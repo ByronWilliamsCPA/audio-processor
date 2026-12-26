@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import os
 import queue
+import shutil
 import tempfile
 import threading
 import uuid
@@ -39,10 +40,11 @@ from audio_processor.core.exceptions import (
     ValidationError,
 )
 from audio_processor.core.files import sync_directory
-from audio_processor.core.models import ArtifactContext
+from audio_processor.core.models import ArtifactContext, JobCrossCheck
 from audio_processor.jobs.deadline import StageDeadline
 from audio_processor.jobs.pipeline import (
     CROSS_CHECK_TIMED_OUT,
+    CrossCheckRun,
     assess_audio,
     cross_check_deadline,
     failed_cross_check,
@@ -61,9 +63,13 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
     from audio_processor.core.models import JobResult, PreparedAudio
-    from audio_processor.jobs.pipeline import CrossCheckRun, TranscriptionOutcome
+    from audio_processor.jobs.pipeline import TranscriptionOutcome
 
 _RUN_FILE: Final = "run.json"
+_SAVED_LATE: Final = (
+    "The second vendor answered after the files were written. Run the same "
+    "command again to add its answer; nothing is sent."
+)
 # The form str(uuid.uuid4()) gives, which is what a run records.
 _JOB_ID_FORM: Final = r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
 # Files in raw/ that mean a vendor was, or may have been, paid.
@@ -94,6 +100,14 @@ class LocalOptions:
     keyterms: tuple[str, ...] = ()
     summarize: bool = False
     cross_check: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class _Unfinished:
+    """A second-vendor call that the command stopped waiting for."""
+
+    call: threading.Thread
+    answer: queue.Queue[CrossCheckRun]
 
 
 class _Run(BaseModel):
@@ -316,12 +330,12 @@ def _cross_check_in_time(
     *,
     deadline: StageDeadline,
     stop: threading.Event,
-) -> tuple[CrossCheckRun, threading.Thread | None]:
+) -> tuple[CrossCheckRun, _Unfinished | None]:
     """Ask the second vendor, but wait no longer than the budget allows.
 
     A second vendor that is slow must not hold back the files of a transcript
     already paid for. The wait is given up and the call goes on in its thread,
-    which is returned if it is still running (see ``_let_finish``). The request
+    which is returned with its answer still to come (see ``_let_finish``). The request
     listens until the job's time limit, not only until the budget ends: a
     vendor works in silence and then sends its whole answer.
     """
@@ -355,26 +369,48 @@ def _cross_check_in_time(
         failed = failed_cross_check(
             second_vendor(provider), ErrorCode.ASR_TIMEOUT, CROSS_CHECK_TIMED_OUT
         )
-        return failed, call
+        return failed, _Unfinished(call, answer)
 
 
 def _let_finish(
-    call: threading.Thread,
+    unfinished: _Unfinished,
     deadline: StageDeadline,
     on_wait: Callable[[float], None] | None,
-) -> None:
+) -> CrossCheckRun | None:
     """Give a call that was given up on the rest of the job's time to end.
 
     The files are written by now, or could not be. A call that ends saves the
     answer that was paid for, or removes its marker, and a rerun can use
     either. ``on_wait`` is told how long this may take, so that the user is not
-    left to guess why the command has not ended.
+    left to guess why the command has not ended. Returns what became of the
+    call, or None if it has not ended.
     """
     with contextlib.suppress(JobTimeoutError):
         left = deadline.remaining()
-        if on_wait is not None and call.is_alive():
+        if on_wait is not None and unfinished.call.is_alive():
             on_wait(left)
-        call.join(left)
+        unfinished.call.join(left)
+    try:
+        return unfinished.answer.get_nowait()
+    except queue.Empty:
+        return None
+
+
+def _after_the_files(late: CrossCheckRun) -> CrossCheckRun:
+    """Report a call that ended after the files were written.
+
+    A failure is reported as it is. An answer is saved by now, but it is not in
+    the files, so the cross-check still counts as not done.
+    """
+    if not late.facts.transcribed:
+        return late
+    facts = JobCrossCheck(
+        provider=late.facts.provider,
+        transcribed=False,
+        error_code=ErrorCode.ASR_TIMEOUT.value,
+        error=_SAVED_LATE,
+    )
+    return CrossCheckRun(result=None, facts=facts)
 
 
 def process_file(
@@ -432,6 +468,8 @@ def process_file(
     stop = threading.Event()
     temp_root = Path(settings.audio_temp_dir)
     temp_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # Removed as soon as both vendors were asked, before any late answer is
+    # waited for: a command that is killed then leaves no recording behind.
     with tempfile.TemporaryDirectory(
         dir=temp_root, prefix="cli-", ignore_cleanup_errors=True
     ) as temporary:
@@ -476,26 +514,27 @@ def process_file(
                 stop=stop,
             )
 
-        # Still inside the temporary directory: a call that was given up on has
-        # the audio open, and Windows cannot delete an open file.
-        try:
-            context = ArtifactContext(
-                job_id=job_id,
-                source_filename=source.name,
-                source_sha256=source_sha256,
-                audio_sha256=outcome.raw.audio_sha256,
-                audio_duration_seconds=prepared.duration_seconds,
-                quality=quality,
-                keyterms=options.keyterms,
-                review_budget_seconds=settings.review_budget_minutes * 60,
-                secondary_result=None if check is None else check.result,
-                cross_check_failure=None if check is None else check.facts.error,
-            )
-            names = write_artifacts(
-                output_dir, render_artifacts(outcome.result, context)
-            )
-        finally:
-            # Also when writing failed: the second answer is paid for.
-            if unfinished is not None:
-                _let_finish(unfinished, deadline, on_wait)
+    late = None
+    try:
+        context = ArtifactContext(
+            job_id=job_id,
+            source_filename=source.name,
+            source_sha256=source_sha256,
+            audio_sha256=outcome.raw.audio_sha256,
+            audio_duration_seconds=prepared.duration_seconds,
+            quality=quality,
+            keyterms=options.keyterms,
+            review_budget_seconds=settings.review_budget_minutes * 60,
+            secondary_result=None if check is None else check.result,
+            cross_check_failure=None if check is None else check.facts.error,
+        )
+        names = write_artifacts(output_dir, render_artifacts(outcome.result, context))
+    finally:
+        # Also when writing failed: the second answer is paid for.
+        if unfinished is not None:
+            late = _let_finish(unfinished, deadline, on_wait)
+            # Windows cannot remove a file that the request still had open.
+            shutil.rmtree(temporary, ignore_errors=True)
+    if late is not None:
+        check = _after_the_files(late)
     return summarize_job(outcome, quality, names, check)
