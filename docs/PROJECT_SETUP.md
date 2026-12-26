@@ -303,7 +303,7 @@ The OpenSSF Best Practices badge requires manual project registration:
 
 1. **Register your project**: Visit [https://www.bestpractices.dev/en](https://www.bestpractices.dev/en)
 2. **Click "Get Your Badge Now"**
-3. **Enter your repository URL**: `https://github.com/ByronWilliamsCPA/audio_processor`
+3. **Enter your repository URL**: `https://github.com/ByronWilliamsCPA/audio-processor`
 4. **Complete the questionnaire** answering questions about your project's security practices
 5. **Get your badge ID** (e.g., `12345`)
 6. **Add the badge to your README**:

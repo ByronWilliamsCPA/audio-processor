@@ -75,18 +75,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   "Security Gate Validation" no longer accepts a skipped scan
 - ci: the placeholder fuzzing setup is replaced by an Atheris harness for the vendor response parsers and output files,
   and the weekly mutation job runs mutmut on those modules with a minimum score of 80%
+- Documentation: the README, API reference, guides, architecture page and policy pages now describe the service as it
+  is built, and say how far it is proven. `SECURITY.md` no longer names libraries and controls the code does not have;
+  this corrects the description and is not a security fix
 
 ### Fixed
 
 - A cross-check refused with a retryable status when no time is left to ask again reports the vendor's refusal, not
   that the vendor did not answer
 - Stopping `audio_processor process` with Ctrl-C while it writes its files no longer waits for a late second answer
-  first
+  first. On Windows the prepared audio can then stay in its `cli-*` folder in `AUDIO_TEMP_DIR`
 - `audio_processor process --cross-check` no longer cuts off a second vendor that answers after its share of the time.
-  The request listens until the job's time limit, so the answer is saved for a rerun. The command says that it is
+  The request listens until the job's time limit, or until the vendor is silent for `ASR_TIMEOUT_SECONDS`, so a late
+  answer is saved for a rerun. The command says that it is
   waiting and then whether the answer was saved, and waits also when a file cannot be written
 - The test suite runs on Windows again. It had assumed POSIX file modes. On Windows, files that an abandoned vendor
-  call still has open are removed by the periodic sweep and not at once
+  call still has open are not removed at once. The worker's periodic sweep removes the service's. The command line
+  tries again after waiting for the call, and what is still open then stays in its `cli-*` folder in `AUDIO_TEMP_DIR`,
+  which the sweep does not cover
 - Audio tracks that start late, have gaps or change format part way through no longer shift timestamps
 - WebM recordings with no stated duration are accepted
 - Unreadable uploads return HTTP 400 instead of 500, without server paths or FFmpeg output

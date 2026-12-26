@@ -932,6 +932,74 @@ template's own documents passing it, and add the tags its pages use (such as `pi
 
 ---
 
+### Generated documentation describes the template, not the project
+
+- **Priority**: High
+- **Category**: Documentation
+- **Discovered**: 2026-12-25
+
+**Issue**: The home page, changelog page, roadmap, testing and architecture pages ship with example content that nothing
+keeps true. The home page told readers to `pip install` a package name that is not registered on PyPI, which anyone could
+register.
+
+**Context**: A documentation truth pass found the example `hello` command, an install line for an unpublished package,
+`pytest -m unit` for markers that are not applied, and a README that describes a `.claude/standard/` subtree and an
+Infisical setup the project does not have. README badge links used the underscore slug while the repository name has a
+hyphen.
+
+**Suggested Fix**: Ship no install line unless publishing is enabled. Generate only sections whose files exist. Build
+badge links from the repository name. Include the root changelog in the docs page instead of copying it.
+
+**Affected Files**:
+
+- `{{cookiecutter.project_slug}}/README.md`
+- `{{cookiecutter.project_slug}}/docs/index.md`, `docs/project/`, `docs/development/`
+
+---
+
+### Nox test sessions cannot run a project with optional dependencies
+
+- **Priority**: Medium
+- **Category**: Tooling
+- **Discovered**: 2026-12-25
+
+**Issue**: The `test`, `unit` and `integration` sessions install only the `dev` extra, and `test` lists Python 3.10 and
+3.14 whatever `requires-python` says. The `unit` session selects by a marker that generated tests do not all carry.
+
+**Context**: Checking the commands in the testing guide.
+
+**Suggested Fix**: Install all extras, take the version list from `requires-python`, and select tests by directory.
+
+**Affected Files**:
+
+- `{{cookiecutter.project_slug}}/noxfile.py`
+
+---
+
+### Contributor and security pages state facts that nothing checks
+
+- **Priority**: Medium
+- **Category**: Documentation
+- **Discovered**: 2026-12-25
+
+**Issue**: The compatibility guide claimed Python 3.10 to 3.14 whatever `requires-python` said, and told readers to run
+`nox` sessions that cover those versions. `CONTRIBUTING.md` gave an install line that uv rejects, a minimum uv version
+that does not exist, and `-m unit` and single-file test commands that fail the coverage gate. The setup guide put uv in
+`~/.cargo/bin`. `SECURITY.md` named libraries and input controls the project did not have.
+
+**Context**: Running every command on those pages against the project.
+
+**Suggested Fix**: Take version lists from `requires-python`, select tests by directory with `--no-cov`, run the
+documented commands in the template's own CI, and leave the list of a project's libraries and controls for the project
+to fill in.
+
+**Affected Files**:
+
+- `{{cookiecutter.project_slug}}/CONTRIBUTING.md`, `SECURITY.md`
+- `{{cookiecutter.project_slug}}/docs/PYTHON_COMPATIBILITY.md`, `docs/development/setup.md`
+
+---
+
 ## Submitting Feedback
 
 Once you've collected feedback, you can:

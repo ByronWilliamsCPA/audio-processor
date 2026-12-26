@@ -24,9 +24,10 @@ unacceptable behavior to <byron@williamshome.family>.
 
 ### Prerequisites
 
-- Python 3.12 or higher
-- UV 1.7+ for dependency management
+- Python 3.11, 3.12 or 3.13
+- [UV](https://docs.astral.sh/uv/) for dependency management
 - Git
+- FFmpeg (`ffmpeg` and `ffprobe`) and `redis-server`, for the integration tests
 - GPG key configured for commit signing (recommended)
 
 ### Development Environment Setup
@@ -34,12 +35,10 @@ unacceptable behavior to <byron@williamshome.family>.
 ```bash
 # Clone the repository
 git clone https://github.com/ByronWilliamsCPA/audio-processor.git
-cd audio_processor
+cd audio-processor
 
 # Install dependencies with UV
 uv sync --all-extras
-# Install ML dependencies (if needed)
-uv sync --all-extras,ml
 # Setup pre-commit hooks (REQUIRED)
 uv run pre-commit install
 
@@ -53,20 +52,17 @@ qlty check
 
 ### Project Structure
 
-```
-audio_processor/
-├── src/audio_processor/       # Main package
-│   ├── __init__.py
-│   ├── core.py                           # Core functionality
-│   └── utils/                            # Utility modules
-├── tests/                                # Test suite
-│   ├── unit/                             # Unit tests
-│   └── integration/                      # Integration tests
-├── docs/                                 # Documentation
-│   ├── ADRs/                             # Architecture Decision Records
-│   ├── planning/                         # Project planning
-│   └── guides/                           # User guides
-└── pyproject.toml                        # Dependencies & config
+```text
+audio-processor/
+├── src/audio_processor/       # Main package: api, asr, contracts, core, jobs,
+│                              # services, utils and cli.py
+├── tests/                     # Test suite
+│   ├── unit/                  # Unit tests
+│   └── integration/           # Real FFmpeg, redis-server and ARQ worker
+├── docs/                      # Documentation
+│   ├── planning/              # Project plan and decision records (adr/)
+│   └── guides/                # User guides
+└── pyproject.toml             # Dependencies & config
 ```
 
 ## Development Workflow
@@ -121,7 +117,8 @@ uv run pre-commit run --all-files
 uv run pytest --cov=audio_processor --cov-report=term-missing
 ```
 
-**Note**: Qlty consolidates all quality tools (Ruff, BasedPyright, Bandit, Markdownlint, etc.) into a single fast CLI. See [`.qlty/qlty.toml`](.qlty/qlty.toml) for configuration.
+**Note**: Qlty runs Ruff, BasedPyright and Bandit from a single CLI. See
+[`.qlty/qlty.toml`](.qlty/qlty.toml) for configuration.
 
 ## Code Quality Standards
 
@@ -153,23 +150,20 @@ All contributions MUST meet these requirements:
 
 - **No Hardcoded Secrets**: Use environment variables or secure vaults
 - **Input Validation**: Validate all user inputs and file paths
-- **Path Sanitization**: Use `pathlib.Path.resolve()` to prevent directory traversal
+- **Path Sanitization**: Resolve a path and check that it stays inside the intended directory
 - **Dependency Security**: Run `uv run pip-audit` before submitting PRs
 
 ### Dependency Management
 
-This project uses secure package indexes to protect against supply chain attacks:
-
-**Package Index Priority:**
-
-1. **Google Assured OSS** (SLSA Level 3) - Verified third-party packages
-2. **Internal Artifact Registry** - Organization-maintained packages
-3. **PyPI** (fallback) - Standard packages not available elsewhere
+All packages resolve from PyPI. `pyproject.toml` also declares two optional
+indexes (Google Assured OSS and an internal Artifact Registry); a package comes
+from one of them only when `[tool.uv.sources]` directs it there, and none does
+today.
 
 **Adding New Dependencies:**
 
 ```bash
-# Add a dependency (UV will resolve from secure indexes first)
+# Add a dependency
 uv add package-name
 
 # Add a dev dependency
@@ -272,18 +266,18 @@ All new functionality MUST include corresponding tests:
 # Run all tests
 uv run pytest -v
 
-# Run only unit tests
-uv run pytest -v -m unit
+# Run only unit tests (select by directory: not every test has a marker)
+uv run pytest tests/unit --no-cov
 
 # Run only integration tests
-uv run pytest -v -m integration
+uv run pytest tests/integration --no-cov
 
 # Run tests with coverage report
 uv run pytest --cov=audio_processor --cov-report=html
 # Open htmlcov/index.html to view coverage report
 
-# Run specific test file
-uv run pytest tests/unit/test_module.py -v
+# Run specific test file (--no-cov: one file cannot reach the coverage gate)
+uv run pytest tests/unit/test_api.py -v --no-cov
 ```
 
 ### Writing Tests
@@ -450,7 +444,7 @@ Use the feature request template and include:
 
 - **General Questions**: Open a [GitHub Discussion](https://github.com/ByronWilliamsCPA/audio-processor/discussions)
 - **Bug Reports**: Open a [GitHub Issue](https://github.com/ByronWilliamsCPA/audio-processor/issues)
-- **Security Issues**: See [ByronWilliamsCPA Security Policy](https://github.com/ByronWilliamsCPA/.github/blob/main/SECURITY.md)
+- **Security Issues**: See [SECURITY.md](SECURITY.md)
 - **Email**: <byron@williamshome.family>
 
 ## Recognition

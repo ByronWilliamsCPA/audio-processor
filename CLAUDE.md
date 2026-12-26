@@ -26,8 +26,8 @@ This feedback will be shared with the template team to improve the cookiecutter 
 ## Project Overview
 
 **Name**: Audio Processor
-**Description**: Prepare-Audio, the audio track of the Foundry RAG pipeline: Deepgram transcription with speaker
-diarization and Docling DOM output (FFmpeg conversion is one internal step)
+**Description**: Prepare-Audio, the audio track of the Foundry RAG pipeline: transcription with speaker diarization
+by Deepgram (default) or ElevenLabs, and Docling DOM output (FFmpeg conversion is one internal step)
 **Pipeline context**: [docs/architecture/pipeline-level-0.md](docs/architecture/pipeline-level-0.md) (shared Level 0 page)
 and [Level 1](docs/architecture/diagrams/level-1/index.md)
 **Author**: Byron Williams <byron@williamshome.family>
@@ -36,7 +36,7 @@ and [Level 1](docs/architecture/diagrams/level-1/index.md)
 
 ### Technology Stack
 
-- **Python**: 3.12
+- **Python**: 3.11 to 3.13
 - **Package Manager**: UV
 - **Code Quality**: Ruff (linter/formatter), BasedPyright (type checker)
 - **Testing**: pytest, coverage
@@ -435,31 +435,44 @@ docker build -t audio_processor .  # Build production image
 ```text
 src/audio_processor/
 ├── __init__.py              # Package initialization
-├── cli.py                   # CLI entry point (hello, config)
-├── api/                     # FastAPI routes and API-key auth
+├── cli.py                   # CLI entry point (process, config, hello)
+├── api/                     # FastAPI application
 │   ├── routes.py           # /api/v1 process, status, results, artifacts
-│   └── security.py         # X-API-Key auth and rate limiting
-├── core/                    # Core business logic
-│   ├── cache.py            # Cache helpers
+│   ├── errors.py           # Error bodies and exception handlers
+│   ├── models.py           # Response models
+│   ├── security.py         # X-API-Key auth and rate limiting
+│   └── upload_guard.py     # Refuses bad uploads before reading the body
+├── asr/                     # Deepgram and ElevenLabs over httpx
+│   ├── service.py          # Reuse or make one billed call
+│   ├── raw_store.py        # Saved vendor responses and call markers
+│   └── deepgram.py, elevenlabs.py, http.py, keyterms.py, utterances.py, factory.py, base.py
+├── contracts/               # TranscriptMetadata model
+├── core/                    # Settings, job store, models, errors, files
 │   ├── config.py           # Configuration (Pydantic Settings)
-│   ├── exceptions.py       # Centralized exception hierarchy
+│   ├── exceptions.py       # Centralized exception hierarchy and error codes
 │   ├── job_store.py        # Redis and in-memory job stores
 │   ├── models.py           # Job and result models
-│   └── sentry.py           # Sentry setup
-├── jobs/                    # ARQ background processing
-│   ├── audio_tasks.py      # Processing pipeline task
-│   └── worker.py           # ARQ worker settings
+│   ├── artifact_store.py, job_files.py, files.py, failures.py, redaction.py
+│   └── sentry.py           # Sentry setup (nothing calls it)
+├── jobs/                    # Processing and ARQ background work
+│   ├── pipeline.py         # The stages, shared by worker and CLI
+│   ├── audio_tasks.py      # The job task
+│   ├── worker.py           # ARQ worker settings
+│   ├── local.py            # Command line run without Redis
+│   └── queue.py, deadline.py, housekeeping.py, lost_jobs.py
 ├── middleware/              # Package placeholder (no modules yet)
 ├── services/                # Audio and transcript services
-│   ├── audio_converter.py, quality_assessor.py, deepgram_client.py
-│   ├── dom_builder.py, transcript_formatter.py   # reached via ArtifactGenerator
-│   └── audio_conditioner.py, vad_processor.py    # built, not wired into the pipeline
+│   ├── audio_converter.py, quality_assessor.py, callbacks.py
+│   └── transcript_formatter.py, dom_builder.py, html_transcript.py, review.py,
+│       crosscheck.py, turns.py, transcript_metadata_builder.py
 └── utils/                   # Utilities
     └── logging.py          # Structured logging with correlation
 
 tests/
-├── unit/                   # Unit tests (API, jobs, services, core)
-├── integration/            # Integration tests (empty package)
+├── unit/                   # Unit tests
+├── integration/            # Real FFmpeg, redis-server and ARQ worker
+├── e2e/                    # Fake vendor for the compose end-to-end script
+├── fixtures/asr/           # Recorded vendor responses
 ├── conftest.py            # Pytest fixtures
 └── test_example.py        # Example tests
 

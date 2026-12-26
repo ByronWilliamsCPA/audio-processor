@@ -34,7 +34,7 @@ The document track of the Foundry pipeline (Prepare-Doc, `image-preprocessing-de
 ### Success Metrics
 
 - **Transcription Accuracy**: No target. There is no human-checked transcript to measure against ([ADR-008](./adr/adr-008-no-accuracy-claims-without-a-reference.md))
-- **Processing Speed**: < 0.2x real-time end to end (1 hour of audio in < 12 minutes), not yet measured with a real vendor call
+- **Processing Speed**: < 0.2x real-time end to end (1 hour of audio in < 12 minutes), not yet measured on a recording of realistic length
 - **Pipeline Integration**: 100% compatibility with downstream chunking and vector indexing (no special handling required)
 - **Cost Efficiency**: < $0.50 per hour of audio processed, without the optional second-vendor cross-check
 - **Uptime**: > 99.5% excluding external API dependencies
