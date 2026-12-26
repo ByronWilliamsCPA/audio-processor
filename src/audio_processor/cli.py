@@ -37,10 +37,16 @@ No Redis or server is needed. The vendor keys and every other setting come from
 the environment or .env, as for the service. Exit status 3 means the transcript
 was written but the cross-check could not be done.
 """
+# #EDGE: payment: a second command started while the first still waits on the
+# vendor finds the same mark as a crashed call, so the advice to delete it must
+# not come first.
+# #VERIFY: tests/integration/test_cli_process.py reads the advice.
 _AFTER_UNKNOWN: Final = (
-    "See raw/ in the output directory. Deleting the vendor's *.call-started.json "
-    "file, or its *.response.json and *.meta.json if the saved response is "
-    "damaged, allows one more call, which may be billed again."
+    "If another run is still working in this output directory, delete nothing: "
+    "wait for it to end, then run the command again. Otherwise see raw/ there. "
+    "Deleting the vendor's *.call-started.json file, or its *.response.json and "
+    "*.meta.json if the saved response is damaged, allows one more call, which "
+    "may be billed again."
 )
 
 

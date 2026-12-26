@@ -73,7 +73,8 @@ The folder then holds the eight output files and `raw/`, with the vendor's respo
 - **`OUTCOME_UNKNOWN`** means an earlier call may have been billed and left no usable response. The command will not
   send it again until you delete the `*.call-started.json` file in `raw/`, or that vendor's `*.response.json` and
   `*.meta.json` files if the saved response is damaged. That allows one more call, which may be billed again. The same
-  applies to the cross-check.
+  applies to the cross-check. Nothing locks the output folder, so a second command started while the first is still
+  waiting on the vendor reports this too: delete nothing, wait for the first to end, then run the command again.
 
 ## The HTTP service
 

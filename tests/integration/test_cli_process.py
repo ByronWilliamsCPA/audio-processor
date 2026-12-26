@@ -685,6 +685,8 @@ def test_a_call_that_may_have_been_billed_is_not_repeated(
     assert second.exit_code == 1
     assert "Error [OUTCOME_UNKNOWN]" in second.stderr
     assert "call-started.json" in second.stderr
+    # A run that is still waiting leaves the same mark, so say so first.
+    assert second.stderr.index("delete nothing") < second.stderr.index("Deleting")
     assert len(vendor.requests) == 1
     assert KEY not in first.output + second.output
 
