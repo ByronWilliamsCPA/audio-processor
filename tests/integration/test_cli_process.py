@@ -432,20 +432,43 @@ def test_audio_that_could_not_be_removed_is_removed_after_the_wait(
 
 @pytest.mark.usefixtures("silent_second_vendor")
 def test_ctrl_c_while_writing_does_not_wait_for_a_late_answer(
-    speech: Path, out: Path, monkeypatch: pytest.MonkeyPatch
+    speech: Path,
+    out: Path,
+    work_dir: Path,
+    vendor: FakeVendor,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def interrupted(*_: object) -> None:
         raise KeyboardInterrupt
 
+    ask = local._cross_check_in_time
+    requests: list[Any] = []
+
+    def asked(*args: Any, **kwargs: Any) -> object:
+        check, unfinished = ask(*args, **kwargs)
+        requests.append(unfinished)
+        return check, unfinished
+
     waits: list[object] = []
+    monkeypatch.setattr(local, "_cross_check_in_time", asked)
     monkeypatch.setattr(local, "write_artifacts", interrupted)
     monkeypatch.setattr(local, "_let_finish", lambda *args: waits.append(args))
 
     result = _process(speech, out, "--cross-check")
 
+    # The command leaves the request running, so the test ends it.
+    vendor.release.set()
+    for unfinished in requests:
+        unfinished.call.join(30)
+    # Windows could not remove the audio while the request had it open.
+    if os.name == "nt":
+        for left in work_dir.glob("cli-*"):
+            shutil.rmtree(left)
     assert result.exit_code == 1, result.output
     assert "Aborted!" in result.output
     assert waits == []
+    assert len(requests) == 1
+    assert not requests[0].call.is_alive()
 
 
 @pytest.mark.usefixtures("silent_second_vendor")

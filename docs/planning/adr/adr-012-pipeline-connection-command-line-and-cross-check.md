@@ -129,7 +129,8 @@ of a job's folder.
   limit, is given up: it may be billed, nothing is saved, and a rerun reports `OUTCOME_UNKNOWN`.
 - The prepared audio is removed before that wait, so that a command which is killed while it waits leaves no recording
   in the temporary folder. Windows cannot remove a file that the request still has open: there the audio is removed
-  after the wait, and a command killed while waiting leaves it in its `cli-*` folder under `AUDIO_TEMP_DIR`.
+  after the wait, and a command that ends or is killed while the request is still open leaves it in its `cli-*`
+  folder under `AUDIO_TEMP_DIR`.
 - An answer from the first vendor that is still arriving at the time limit is not cut off. There is nothing to write
   without it, and giving up would lose a result that is usually billed. A person can stop the command.
 - A rerun without `--cross-check` writes the files without the comparison. The second vendor's answer stays in `raw/`,
