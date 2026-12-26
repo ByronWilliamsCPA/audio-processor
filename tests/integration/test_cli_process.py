@@ -303,15 +303,27 @@ def late_second_answer(short_share: None, vendor: FakeVendor) -> None:
 
 
 @pytest.fixture
-def silent_second_vendor(short_share: None, vendor: FakeVendor) -> Iterator[None]:
-    """A second vendor that sends nothing for 9 seconds, then everything."""
+def silent_second_vendor(
+    short_share: None, vendor: FakeVendor, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    """A second vendor that says nothing until the command has given up on it."""
     _ = short_share
     vendor.held = {"elevenlabs"}
     vendor.release.clear()
-    later = threading.Timer(9, vendor.release.set)
-    later.start()
+    # Timed from the start of the late wait, so that a slow machine cannot get
+    # the answer in before the share has ended. The pause lets a request that
+    # stops listening at the share's end do so first.
+    later = threading.Timer(2, vendor.release.set)
+    wait = local._let_finish
+
+    def watched(*args: Any) -> object:
+        later.start()
+        return wait(*args)
+
+    monkeypatch.setattr(local, "_let_finish", watched)
     yield
     later.cancel()
+    vendor.release.set()
 
 
 @pytest.mark.usefixtures("silent_second_vendor")
@@ -381,7 +393,11 @@ def test_no_audio_is_on_disk_while_a_late_answer_is_waited_for(
     result = _process(speech, out, "--cross-check")
 
     assert result.exit_code == 3, result.output
-    assert seen == [[]]
+    # Windows cannot remove the file while the request has it open. There it
+    # goes after the wait instead.
+    if os.name != "nt":
+        assert seen == [[]]
+    assert list(temporary.iterdir()) == []
 
 
 @pytest.mark.usefixtures("late_second_answer")
@@ -410,6 +426,24 @@ def test_audio_that_could_not_be_removed_is_removed_after_the_wait(
     assert result.exit_code == 3, result.output
     assert folders
     assert not folders[0].exists()
+
+
+@pytest.mark.usefixtures("silent_second_vendor")
+def test_ctrl_c_while_writing_does_not_wait_for_a_late_answer(
+    speech: Path, out: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def interrupted(*_: object) -> None:
+        raise KeyboardInterrupt
+
+    waits: list[object] = []
+    monkeypatch.setattr(local, "write_artifacts", interrupted)
+    monkeypatch.setattr(local, "_let_finish", lambda *args: waits.append(args))
+
+    result = _process(speech, out, "--cross-check")
+
+    assert result.exit_code == 1, result.output
+    assert "Aborted!" in result.output
+    assert waits == []
 
 
 @pytest.mark.usefixtures("silent_second_vendor")

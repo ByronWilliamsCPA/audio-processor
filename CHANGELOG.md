@@ -78,6 +78,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Stopping `audio_processor process` with Ctrl-C while it writes its files no longer waits for a late second answer
+  first
 - `audio_processor process --cross-check` no longer cuts off a second vendor that answers after its share of the time.
   The request listens until the job's time limit, so the answer is saved for a rerun. The command says that it is
   waiting and then whether the answer was saved, and waits also when a file cannot be written
