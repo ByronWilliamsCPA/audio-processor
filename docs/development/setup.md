@@ -38,7 +38,7 @@ uv run pre-commit install
 
 # 5. Copy environment template
 cp .env.example .env
-# Edit .env and add your DEEPGRAM_API_KEY or ELEVENLABS_API_KEY
+# Edit .env: add DEEPGRAM_API_KEY, or ELEVENLABS_API_KEY with ASR_PROVIDER=elevenlabs
 
 # 6. Run tests to verify setup
 uv run pytest tests/ -v
@@ -247,7 +247,8 @@ docker compose ps
 docker compose logs app
 docker compose logs redis
 
-# Reset everything
+# Reset everything. This also deletes all job records, transcripts and saved
+# vendor responses, which were paid for
 docker compose down -v
 docker compose up -d --build
 ```

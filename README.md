@@ -80,7 +80,7 @@ The package is not published on PyPI, so install it from a clone:
 git clone https://github.com/ByronWilliamsCPA/audio-processor.git
 cd audio-processor
 uv sync --all-extras
-cp .env.example .env    # then set DEEPGRAM_API_KEY or ELEVENLABS_API_KEY
+cp .env.example .env    # then set DEEPGRAM_API_KEY, or ELEVENLABS_API_KEY with ASR_PROVIDER=elevenlabs
 ```
 
 ### One local file
@@ -208,8 +208,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Before a pull request:
 The project uses [Semantic Versioning](https://semver.org/) and [Conventional
 Commits](https://www.conventionalcommits.org/). `.github/workflows/release.yml` runs
 [python-semantic-release](https://python-semantic-release.readthedocs.io/) after CI passes on `main`, and nothing is
-published to PyPI by it. `pyproject.toml` still says `0.1.0` although release tags up to `v0.2.1` exist, so take the
-tags, not that number, as the record of releases.
+published to PyPI by it. `pyproject.toml` still says `0.1.0` although later release tags exist, so take the tags,
+not that number, as the record of releases.
 
 ## Template Maintenance
 

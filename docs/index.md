@@ -26,7 +26,7 @@ The package is not published on PyPI. Install it from a clone of the repository,
 git clone https://github.com/ByronWilliamsCPA/audio-processor.git
 cd audio-processor
 uv sync --all-extras
-cp .env.example .env    # then set DEEPGRAM_API_KEY or ELEVENLABS_API_KEY
+cp .env.example .env    # then set DEEPGRAM_API_KEY, or ELEVENLABS_API_KEY with ASR_PROVIDER=elevenlabs
 uv run audio_processor process meeting.mp3 --output-dir meeting-transcript
 ```
 

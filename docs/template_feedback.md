@@ -982,9 +982,9 @@ badge links from the repository name. Include the root changelog in the docs pag
 - **Category**: Documentation
 - **Discovered**: 2026-12-25
 
-**Issue**: The compatibility guide claimed Python 3.10 to 3.14 whatever `requires-python` said, and named `nox`
-sessions that do not exist. `CONTRIBUTING.md` gave an install line that uv rejects, a minimum uv version that does not
-exist, and `-m unit` and single-file test commands that fail the coverage gate. The setup guide put uv in
+**Issue**: The compatibility guide claimed Python 3.10 to 3.14 whatever `requires-python` said, and told readers to run
+`nox` sessions that cover those versions. `CONTRIBUTING.md` gave an install line that uv rejects, a minimum uv version
+that does not exist, and `-m unit` and single-file test commands that fail the coverage gate. The setup guide put uv in
 `~/.cargo/bin`. `SECURITY.md` named libraries and input controls the project did not have.
 
 **Context**: Running every command on those pages against the project.

@@ -27,7 +27,7 @@ also needs Redis. Install from a clone of the repository:
 git clone https://github.com/ByronWilliamsCPA/audio-processor.git
 cd audio-processor
 uv sync --all-extras
-cp .env.example .env    # then set DEEPGRAM_API_KEY or ELEVENLABS_API_KEY
+cp .env.example .env    # then set DEEPGRAM_API_KEY, or ELEVENLABS_API_KEY with ASR_PROVIDER=elevenlabs
 ```
 
 All commands on this page run from the repository root, where `.env` is read. See
@@ -108,7 +108,7 @@ The [API reference](../api-reference.md) lists every field, state and error code
 ## With Docker Compose
 
 ```bash
-cp .env.example .env    # then set a vendor key
+cp .env.example .env    # then set a vendor key; for ElevenLabs also ASR_PROVIDER=elevenlabs
 docker compose up -d --build --wait
 docker compose logs -f app worker
 docker compose down     # add -v to delete jobs and transcripts too
@@ -118,7 +118,7 @@ This is the development stack: it mounts `src/` and reloads the API on changes, 
 loopback only. For production use the separate file, which requires API keys and a Redis password:
 
 ```bash
-export DEEPGRAM_API_KEY=...            # and/or ELEVENLABS_API_KEY
+export DEEPGRAM_API_KEY=...            # for ElevenLabs: ELEVENLABS_API_KEY and ASR_PROVIDER=elevenlabs
 export REDIS_PASSWORD=$(openssl rand -hex 32)
 export API_KEYS=$(openssl rand -hex 32)
 docker compose -f docker-compose.prod.yml up -d --build --wait

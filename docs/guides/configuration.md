@@ -28,8 +28,9 @@ Copying `.env.example` unchanged changes nothing: every line in it that sets a v
 | The command line | The key of one vendor: `DEEPGRAM_API_KEY`, or `ELEVENLABS_API_KEY` with `ASR_PROVIDER=elevenlabs` |
 | The service | The key, plus `JOB_STORE_BACKEND=redis`, `ENQUEUE_ENABLED=true` and, if Redis is elsewhere, `REDIS_URL` |
 
-The service also needs a running Redis and a running worker. Without `ENQUEUE_ENABLED=true` an upload is accepted,
-reports `queued` and is never processed. A missing vendor key does not stop the service from starting: the upload is
+The service also needs a running Redis and a running worker. Without `ENQUEUE_ENABLED=true` an upload is accepted and
+reports `queued`, but nothing processes it: after `JOB_TIMEOUT_SECONDS` plus a minute, a status request marks it
+`failed` and deletes the upload. A missing vendor key does not stop the service from starting: the upload is
 accepted and the job then fails with `ASR_NOT_CONFIGURED`.
 
 Both need FFmpeg (`ffmpeg` and `ffprobe`) on the `PATH`.
@@ -121,7 +122,7 @@ A caller may pass `callback_url` with an upload. Callbacks are off until you nam
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `CALLBACK_ALLOWED_HOSTS` | empty | Exact host names, each with an optional port, separated by commas. ASCII only |
-| `CALLBACK_SECRET` | unset | Sent as `X-Callback-Secret`. At least 16 printable ASCII characters |
+| `CALLBACK_SECRET` | unset | Sent as `X-Callback-Secret`. At least 16 visible ASCII characters, without spaces |
 | `CALLBACK_ALLOW_HTTP` | `false` | Also allow `http` |
 | `CALLBACK_TIMEOUT_SECONDS` | `10.0` | 0.1 to 60. Limit of one attempt |
 | `CALLBACK_MAX_ATTEMPTS` | `3` | 1 to 10 |
@@ -134,6 +135,9 @@ A caller may pass `callback_url` with an upload. Callbacks are off until you nam
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL` |
 | `JSON_LOGS` | `false` | Write log lines as JSON |
 | `INCLUDE_TIMESTAMP` | `true` | Put the time on each log line |
+
+These three apply to the API and the worker. `audio_processor process` ignores them: it logs warnings and errors as
+console text, and `audio_processor --debug process ...` logs everything.
 
 ## Settings that do nothing
 

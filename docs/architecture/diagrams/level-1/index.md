@@ -52,22 +52,27 @@ flowchart LR
 
 ## Data flow
 
-1. `POST /api/v1/process` checks the API key and declared size (`api/upload_guard.py`), streams the upload to
-   `AUDIO_TEMP_DIR`, probes it with FFprobe, stores a job record and puts the job on the queue. It answers 202.
+1. `POST /api/v1/process` checks the API key (only with `AUTH_REQUIRED=true`; it is off by default) and the declared
+   size (`api/upload_guard.py`), streams the upload to `AUDIO_TEMP_DIR`, probes it with FFprobe and stores a job
+   record. With `ENQUEUE_ENABLED=true`, as the compose files set it, it puts the job on the queue. It answers 202.
 2. The worker (`process_audio_job`) runs the stages. **Prepare audio** makes one 16 kHz mono FLAC file with FFmpeg,
    which is limited to local files, a fixed list of containers and audio and video decoders.
 3. **Check quality** measures signal, silence and clipping. A silent file fails the job before anything is paid for.
-4. **Transcribe** looks for a saved response for the same audio and settings. Without one it records that a call is
-   starting, sends the request, and writes the response to disk before parsing it
+4. **Transcribe** looks for a response already saved for this job, and uses it with a warning even if a setting has
+   changed since. Without one it records that a call is starting, sends the request, and writes the response to disk
+   before parsing it
    ([ADR-007](../../../planning/adr/adr-007-raw-responses-and-billed-calls.md)).
-5. **Cross-check** sends the audio to the second vendor when the upload asked for it. Its failure does not fail the job.
+5. **Cross-check** sends the audio to the second vendor when the upload asked for it. A failed call does not fail the
+   job. Asking for it without the second vendor's key refuses the job before anything is paid for.
 6. **Write files** renders the eight output files into `ARTIFACT_DIR/<job_id>/`. The job record holds facts and file
    names, not transcript text.
 7. Clients poll `GET /api/v1/status/{job_id}`, then read results and files. With a `callback_url` on an allowed host,
    each state change is also posted to it
    ([ADR-012](../../../planning/adr/adr-012-pipeline-connection-command-line-and-cross-check.md)).
-8. A worker retries a job only after a failure the code treats as not billed. Every few minutes it fails jobs that were
-   lost and removes temporary files nothing will use (`jobs/lost_jobs.py`, `jobs/housekeeping.py`).
+8. A worker asks for a retry only after a failure the code treats as not billed. The queue also runs a stopped
+   worker's job again: that run uses a saved response, or fails if a call was started and its outcome is unknown. Every
+   few minutes the worker fails jobs that were lost and removes temporary files nothing will use (`jobs/lost_jobs.py`,
+   `jobs/housekeeping.py`).
 
 `audio_processor process` runs the same stages on one local file, without the API, the queue or Redis.
 

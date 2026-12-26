@@ -28,7 +28,7 @@ Aspirational (not mechanically gated): 70% branch coverage; 90% on critical path
 - Use `pytest.fixture` with explicit `scope` (`function` default, `session` for expensive setups).
 - Mock external services at the boundary (`services/` layer), not inside the service implementation.
 - Recorded vendor responses live in `tests/fixtures/asr/`. Audio is generated with FFmpeg during the tests; keep any
-  committed sample short and royalty-free.
+  committed sample short (<5s) and royalty-free.
 
 ## Golden file policy
 

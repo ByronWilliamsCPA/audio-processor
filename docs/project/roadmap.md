@@ -16,7 +16,7 @@ Development roadmap for Audio Processor.
 
 ## Current Version
 
-`pyproject.toml` says `0.1.0`. Release tags exist up to `v0.2.1`.
+`pyproject.toml` says `0.1.0`. Later releases exist: the release tags are the record.
 
 ## Planned Features (older list, kept as history)
 
